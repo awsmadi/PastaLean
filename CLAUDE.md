@@ -222,15 +222,18 @@ await into the pure position rather than letting a raw `IO _` leak — see `inli
   `while → for` rewrite).
 - **`tests/test_fidelity.py`** — differential fidelity: a case is a program with CPython's stdout recorded beside it,
   and `pastalean run` must print the same. Cases are found by layout, not listed:
-  `example_scripts/fidelity/<topic>/<name>.py` + `<name>.expected`; `example_scripts/heap/<name>.py` +
+  `example_scripts/fidelity/<topic>/<name>.py` + `<name>.expected`; `example_scripts/heap/**/<name>.py` +
   `<name>.expected` (run as `pastalean run --heap`; a heap program without an expectation is not a case);
   `tests/fidelity_modules/<name>/` with `main.py`, its sibling modules, and `expected.txt` (run from that directory);
   `tests/fidelity_reject/<name>.py` + `<name>.error` (`translate --strict` must fail with a message containing that
-  text). A half-written case fails the run. PALC compile-checks the first two kinds too, so a `<name>.py` must not be
-  a file name in its `skipNames` or `expectUnsupported`, and under `example_scripts/fidelity` no directory on the path
-  may be named `terms`, `imports`, or `heap` (PALC skips them) or listed in `writeInPlaceDirs` (PALC writes the
-  `.lean` output beside the `.py`); PALC matches those names at any depth. A case prints deterministic output only
-  (no stdin, clock, randomness, or files). Under CPython `from contracts import *` resolves to a temporary copy of
+  text); `tests/fidelity_abort/<name>.py` + `<name>.error` (a program that CPython finishes but the runtime must
+  refuse: `pastalean run` must exit with a positive status and print the first line of that file on stderr; CPython
+  is not run). A half-written case fails the run, with or without `--filter`. PALC compile-checks the first two kinds
+  too, so a `<name>.py` must not be a file name in its `skipNames` or `expectUnsupported`. Under
+  `example_scripts/fidelity` no directory on the path may be named `terms`, `imports`, or `heap` (PALC skips those).
+  In either tree, a directory named like an entry of `writeInPlaceDirs` makes PALC write the `.lean` output beside the
+  `.py`, heap cases included. PALC matches directory names at any depth. A case prints deterministic output only (no
+  stdin, clock, randomness, or files). Under CPython `from contracts import *` resolves to a temporary copy of
   `src/transpile/contract_passta.py` (its markers assert, and `Result()` is `None`). Run
   `uv run python tests/test_fidelity.py [--filter text] [--jobs N] [--list]`.
 

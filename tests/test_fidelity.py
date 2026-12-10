@@ -1,5 +1,5 @@
-"""Differential fidelity checks: for each case, `pastalean run` must print what CPython prints. Cases are found by
-layout, not listed:
+"""Differential fidelity checks of pastalean against CPython: in most cases `pastalean run` must print what CPython
+prints, and two kinds check a refusal instead. Cases are found by layout, not listed:
 
 - `example_scripts/fidelity/**/<name>.py` with `<name>.expected` beside it (PALC translates and compile-checks
   these programs too);
@@ -7,13 +7,20 @@ layout, not listed:
   A program there without an expectation is not a case and draws no warning;
 - `tests/fidelity_modules/<name>/` holding `main.py`, its sibling modules, and `expected.txt`;
 - `tests/fidelity_reject/<name>.py` with `<name>.error` beside it: `pastalean translate --strict` must fail with a
-  message that contains the text in that file.
+  message that contains the text in that file;
+- `tests/fidelity_abort/<name>.py` with `<name>.error` beside it, for a program that CPython runs to completion but
+  that the runtime has to refuse while it runs: `pastalean run` must exit with a status above zero (not from a signal
+  and not at the timeout), and its standard error must contain the first line of that file. CPython is not run for
+  this kind, and standard output is not compared. Any other failure of the run also exits with a nonzero status,
+  so that line has to be one that only the runtime's refusal prints.
 
-A half-written case fails the run: a program without its expectation (except under `example_scripts/heap`), an
-expectation without its program, or a case directory without `main.py` or `expected.txt`.
+A half-written case fails the run, even when `--filter` would leave it out: a program without its `.expected` or
+`.error` file (except under `example_scripts/heap`), such a file without its program, or a case directory without
+`main.py` or `expected.txt`.
 
-CPython's own output must equal the expectation too, so a wrong expectation cannot hide. A case that imports
-`contracts` gets the repository's contract markers under CPython from a copy made in a temporary directory.
+Where a case compares outputs, CPython's own output must equal the expectation too, so a wrong expectation cannot
+hide. A case that imports `contracts` gets the repository's contract markers under CPython from a copy made in a
+temporary directory.
 
 Run with `uv run python tests/test_fidelity.py [--filter TEXT] [--jobs N] [--timeout SECONDS] [--list]`.
 """
@@ -40,6 +47,7 @@ SINGLE_DIR = ROOT / "example_scripts" / "fidelity"
 HEAP_DIR = ROOT / "example_scripts" / "heap"
 MODULES_DIR = ROOT / "tests" / "fidelity_modules"
 REJECT_DIR = ROOT / "tests" / "fidelity_reject"
+ABORT_DIR = ROOT / "tests" / "fidelity_abort"
 CONTRACT_MARKERS = ROOT / "src" / "transpile" / "contract_passta.py"  # imports only typing
 
 MAX_DIFF_LINES = 20
@@ -55,9 +63,9 @@ CONTRACTS_IMPORT = re.compile(
 @dataclass(frozen=True)
 class Case:
     name: str       # repo-relative path without its suffix: what --filter matches and --list prints
-    kind: str       # "single", "heap", "modules", or "reject"; "broken" for a half-written case
+    kind: str       # "single", "heap", "modules", "reject", or "abort"; "broken" for a half-written case
     program: Path   # the program to run, or to translate for a "reject" case; the path at fault when "broken"
-    expected: Path  # CPython's stdout for it; for a "reject" case, text the translation error must contain
+    expected: Path  # CPython's stdout for it; for a "reject" or "abort" case, text its error output must contain
     note: str = ""  # when "broken": what is missing
 
 
@@ -102,11 +110,12 @@ def find_pairs(directory: Path, kind: str, suffix: str, *, nested: bool, need_ex
 
 
 def discover() -> list[Case]:
-    """Every case under the four layouts, sorted by name. A half-written one comes back as a "broken" case."""
+    """Every case under the five layouts, sorted by name. A half-written one comes back as a "broken" case."""
     cases = [
         *find_pairs(SINGLE_DIR, "single", ".expected", nested=True, need_expected=True),
         *find_pairs(HEAP_DIR, "heap", ".expected", nested=True, need_expected=False),
         *find_pairs(REJECT_DIR, "reject", ".error", nested=False, need_expected=True),
+        *find_pairs(ABORT_DIR, "abort", ".error", nested=False, need_expected=True),
     ]
     if MODULES_DIR.is_dir():
         for directory in sorted(p for p in MODULES_DIR.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))):
@@ -306,12 +315,36 @@ def check_reject(case: Case, opts: Options) -> list[str]:
     return []
 
 
+def first_line(path: Path) -> str:
+    """The first line of the file, stripped; empty when the file holds nothing but whitespace."""
+    lines = path.read_text(encoding="utf-8").strip().splitlines()
+    return lines[0].strip() if lines else ""
+
+
+def check_abort(case: Case, opts: Options) -> list[str]:
+    """`pastalean run` must exit with a status above zero, and its standard error must contain the first line of the
+    `.error` file. A command that timed out or died from a signal has not refused anything. CPython is not run,
+    because it finishes these programs without a problem, and standard output is not compared."""
+    needle = first_line(case.expected)
+    if not needle:
+        return [f"{case.expected.name} is empty; its first line must be text that stderr contains"]
+    r = run([*opts.pastalean, "run", str(case.program)], ROOT, pastalean_env(), opts.timeout)
+    if r.code is None or r.code < 0:
+        return [outcome(r, "pastalean run", opts.timeout), *output_tail(r.err)]
+    if r.code == 0:
+        return [f"{outcome(r, 'pastalean run', opts.timeout)}; expected a status above zero with {needle!r} on stderr"]
+    if needle not in r.err.decode("utf-8", "replace"):
+        return [f"{outcome(r, 'pastalean run', opts.timeout)}, but its stderr does not contain {needle!r}",
+                *output_tail(r.err)]
+    return []
+
+
 def check(case: Case, opts: Options) -> list[str]:
     """Run one case: the problems found, or an empty list when it passes. A half-written case always fails."""
     if case.kind == "broken":
         return [case.note]
     try:
-        check_case = check_reject if case.kind == "reject" else check_program
+        check_case = {"reject": check_reject, "abort": check_abort}.get(case.kind, check_program)
         return check_case(case, opts)
     except Exception as e:  # noqa: BLE001 - one failing case must not hide the others
         return [f"harness error: {type(e).__name__}: {e}"]
@@ -319,7 +352,8 @@ def check(case: Case, opts: Options) -> list[str]:
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Differential fidelity checks of pastalean against CPython.")
-    parser.add_argument("--filter", default="", metavar="TEXT", help="only cases whose name contains TEXT")
+    parser.add_argument("--filter", default="", metavar="TEXT",
+                        help="only cases whose name contains TEXT (a half-written case is always reported)")
     parser.add_argument("--jobs", type=int, default=4, metavar="N", help="cases run at once (default 4)")
     parser.add_argument("--timeout", type=float, default=900.0, metavar="SECONDS",
                         help="limit for each command, in seconds (default 900)")
@@ -367,7 +401,7 @@ def run_cases(cases: list[Case], opts: Options, jobs: int) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    cases = [case for case in discover() if args.filter in case.name]
+    cases = [case for case in discover() if case.kind == "broken" or args.filter in case.name]
     if args.list:
         for case in cases:
             print(case.name)
