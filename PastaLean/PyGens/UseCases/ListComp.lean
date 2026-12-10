@@ -42,9 +42,8 @@ partial def imperativeComprehensionElement (j : Json) : Bool :=
                && (match (f.getObjVal? "value").toOption with
                    | some r => #["Name", "Subscript"].contains (jsonNodeType? r |>.getD "")
                    | none => false))
-             || (match f.getObjValAs? String "library_member" with
-                 | .ok m => #["heappop", "heapreplace"].contains m
-                 | _ => false)
+             -- A library mutator with `valueRest?` yields a value and mutates (`heappop`, `heappushpop`).
+             || (libraryMutatorOf? f).any (·.valueRest?.isSome)
          | none => false)
     | _ => false
   hitHere || (match j with
