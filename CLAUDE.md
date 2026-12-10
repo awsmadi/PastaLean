@@ -220,6 +220,15 @@ await into the pure position rather than letting a raw `IO _` leak — see `inli
   stage is slow; treat `convert_summary.json` as the source of truth for coverage.
 - **`tests/`** — Python-side tests (e.g. `test_normalize_loops.py`, a differential test for the
   `while → for` rewrite).
+- **`tests/test_fidelity.py`** — differential fidelity: a case is a program with CPython's stdout recorded beside it,
+  and `pastalean run` must print the same. Cases are found by layout, not listed:
+  `example_scripts/fidelity/<topic>/<name>.py` + `<name>.expected` (PALC compile-checks these too; `<topic>` must not
+  be `terms`, `imports` or `heap`, which it skips, nor a name in `writeInPlaceDirs`, whose `.lean` output it writes
+  beside the `.py`); `tests/fidelity_modules/<name>/` with `main.py`, its sibling modules and `expected.txt` (run from
+  that directory); `tests/fidelity_reject/<name>.py` + `<name>.error` (`translate --strict` must fail with a message
+  containing that text). A case prints deterministic output only (no stdin, clock, randomness, files). Under CPython
+  `from contracts import *` resolves to a temporary copy of `src/transpile/contract_passta.py` (its markers assert,
+  and `Result()` is `None`). Run `uv run python tests/test_fidelity.py [--filter text] [--jobs N] [--list]`.
 
 ## Build / run quick reference
 
