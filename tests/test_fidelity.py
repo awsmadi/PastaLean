@@ -3,9 +3,14 @@ layout, not listed:
 
 - `example_scripts/fidelity/**/<name>.py` with `<name>.expected` beside it (PALC translates and compile-checks
   these programs too);
-- `tests/fidelity_modules/<name>/` holding `main.py`, its sibling modules and `expected.txt`;
+- `example_scripts/heap/**/<name>.py` with `<name>.expected` beside it: the same check, with `pastalean run --heap`.
+  A program there without an expectation is not a case and draws no warning;
+- `tests/fidelity_modules/<name>/` holding `main.py`, its sibling modules, and `expected.txt`;
 - `tests/fidelity_reject/<name>.py` with `<name>.error` beside it: `pastalean translate --strict` must fail with a
   message that contains the text in that file.
+
+A half-written case fails the run: a program without its expectation (except under `example_scripts/heap`), an
+expectation without its program, or a case directory without `main.py` or `expected.txt`.
 
 CPython's own output must equal the expectation too, so a wrong expectation cannot hide. A case that imports
 `contracts` gets the repository's contract markers under CPython from a copy made in a temporary directory.
@@ -32,23 +37,28 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SINGLE_DIR = ROOT / "example_scripts" / "fidelity"
+HEAP_DIR = ROOT / "example_scripts" / "heap"
 MODULES_DIR = ROOT / "tests" / "fidelity_modules"
 REJECT_DIR = ROOT / "tests" / "fidelity_reject"
 CONTRACT_MARKERS = ROOT / "src" / "transpile" / "contract_passta.py"  # imports only typing
 
 MAX_DIFF_LINES = 20
-MAX_STDERR_LINES = 15
+MAX_TAIL_LINES = 15
 MAX_WIDTH = 200
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-CONTRACTS_IMPORT = re.compile(r"\bfrom[ \t]+contracts[ \t]+import\b|\bimport[ \t]+contracts\b")
+CONTRACTS_IMPORT = re.compile(
+    r"\bfrom[ \t]+contracts[ \t]+import\b"
+    r"|\bimport[ \t]+(?:[\w.]+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*contracts\b"
+)
 
 
 @dataclass(frozen=True)
 class Case:
     name: str       # repo-relative path without its suffix: what --filter matches and --list prints
-    kind: str       # "single", "modules" or "reject"
-    program: Path   # the program to run, or to translate for a "reject" case
+    kind: str       # "single", "heap", "modules", or "reject"; "broken" for a half-written case
+    program: Path   # the program to run, or to translate for a "reject" case; the path at fault when "broken"
     expected: Path  # CPython's stdout for it; for a "reject" case, text the translation error must contain
+    note: str = ""  # when "broken": what is missing
 
 
 @dataclass
@@ -69,39 +79,46 @@ def rel(path: Path) -> str:
     return path.relative_to(ROOT).as_posix()
 
 
-def discover() -> tuple[list[Case], list[str]]:
-    """Every case under the three layouts, sorted by name, and a note for each half-written one."""
+def find_pairs(directory: Path, kind: str, suffix: str, *, nested: bool, need_expected: bool) -> list[Case]:
+    """The cases of `kind` in `directory`: each `<name>.py` that has `<name><suffix>` beside it. A program without
+    one is a "broken" case when `need_expected` is set, and is left out otherwise. An expectation without its
+    program is always a "broken" case."""
     cases: list[Case] = []
-    notes: list[str] = []
-    if SINGLE_DIR.is_dir():
-        for program in sorted(p for p in SINGLE_DIR.rglob("*.py") if p.is_file()):
-            expected = program.with_suffix(".expected")
-            if expected.is_file():
-                cases.append(Case(rel(program.with_suffix("")), "single", program, expected))
-            else:
-                notes.append(f"{rel(program)}: no {expected.name} beside it, so it is not a case")
-        for expected in sorted(SINGLE_DIR.rglob("*.expected")):
-            if not expected.with_suffix(".py").is_file():
-                notes.append(f"{rel(expected)}: no {expected.stem}.py beside it")
+    if not directory.is_dir():
+        return cases
+    find = directory.rglob if nested else directory.glob
+    for program in sorted(p for p in find("*.py") if p.is_file()):
+        expected = program.with_suffix(suffix)
+        name = rel(program.with_suffix(""))
+        if expected.is_file():
+            cases.append(Case(name, kind, program, expected))
+        elif need_expected:
+            cases.append(Case(name, "broken", program, program, f"{program.name} has no {expected.name} beside it"))
+    for expected in sorted(p for p in find(f"*{suffix}") if p.is_file()):
+        if not expected.with_suffix(".py").is_file():
+            note = f"{expected.name} has no {expected.stem}.py beside it"
+            cases.append(Case(rel(expected.with_suffix("")), "broken", expected, expected, note))
+    return cases
+
+
+def discover() -> list[Case]:
+    """Every case under the four layouts, sorted by name. A half-written one comes back as a "broken" case."""
+    cases = [
+        *find_pairs(SINGLE_DIR, "single", ".expected", nested=True, need_expected=True),
+        *find_pairs(HEAP_DIR, "heap", ".expected", nested=True, need_expected=False),
+        *find_pairs(REJECT_DIR, "reject", ".error", nested=False, need_expected=True),
+    ]
     if MODULES_DIR.is_dir():
         for directory in sorted(p for p in MODULES_DIR.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))):
             program, expected = directory / "main.py", directory / "expected.txt"
-            if program.is_file() and expected.is_file():
+            missing = [p.name for p in (program, expected) if not p.is_file()]
+            if missing:
+                note = f"{' and '.join(missing)} not found; a case directory needs main.py and expected.txt"
+                cases.append(Case(rel(directory), "broken", directory, directory, note))
+            else:
                 cases.append(Case(rel(directory), "modules", program, expected))
-            else:
-                notes.append(f"{rel(directory)}: needs both main.py and expected.txt to be a case")
-    if REJECT_DIR.is_dir():
-        for program in sorted(REJECT_DIR.glob("*.py")):
-            expected = program.with_suffix(".error")
-            if expected.is_file():
-                cases.append(Case(rel(program.with_suffix("")), "reject", program, expected))
-            else:
-                notes.append(f"{rel(program)}: no {expected.name} beside it, so it is not a case")
-        for expected in sorted(REJECT_DIR.glob("*.error")):
-            if not expected.with_suffix(".py").is_file():
-                notes.append(f"{rel(expected)}: no {expected.stem}.py beside it")
     cases.sort(key=lambda c: c.name)
-    return cases, notes
+    return cases
 
 
 # ---- running commands
@@ -128,7 +145,8 @@ def kill_live() -> None:
 
 def run(cmd: list[str], cwd: Path, env: dict[str, str], timeout: float) -> Run:
     """Run `cmd` with stdin closed and its output captured. `uv run` and `lake` start grandchildren, so each
-    command gets its own process group and a timeout kills the whole group."""
+    command gets its own process group, and the whole group is killed when the command returns or times out: a
+    descendant such as a Lean run cannot outlive its case."""
     if _stopping.is_set():
         return Run(130, b"", b"interrupted")
     try:
@@ -152,6 +170,7 @@ def run(cmd: list[str], cwd: Path, env: dict[str, str], timeout: float) -> Run:
                 out, err = b"", b""
             return Run(None, out, err)
     finally:
+        kill_group(proc)  # whatever the command left running in its group
         with _live_lock:
             _live.discard(proc)
 
@@ -163,9 +182,12 @@ def pastalean_env() -> dict[str, str]:
 
 
 def cpython_env(shim_dir: Path | None) -> dict[str, str]:
-    """The caller's environment without PYTHON* variables (a PYTHONPATH could shadow a case's own modules), with a
-    fixed hash seed and, when given, `shim_dir` as the whole PYTHONPATH. `-I` ignores PYTHON* variables altogether,
-    so these reach the `-s` runs only."""
+    """The environment for a CPython run, which uses `-s -B` and, unless the case has sibling modules, `-P`. `-s`
+    leaves out the user site directory, `-B` writes no bytecode, and `-P` keeps the program's own directory off
+    sys.path, so a single-file case cannot import its neighbors. `-I` is not used because it implies `-E`, which
+    would ignore PYTHONHASHSEED. Without `-E`, every PYTHON* variable of the caller takes effect, so all of them are
+    removed (a PYTHONPATH could shadow a case's own modules). What is left is the caller's environment plus a fixed
+    hash seed and, when given, `shim_dir` as the whole PYTHONPATH."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
     env["PYTHONHASHSEED"] = "0"
     if shim_dir is not None:
@@ -208,13 +230,13 @@ def show_diff(want: bytes, got: bytes, want_name: str, got_name: str) -> list[st
     return shown
 
 
-def output_tail(data: bytes) -> list[str]:
-    """The last MAX_STDERR_LINES lines of a command's error output, under a heading."""
+def output_tail(data: bytes, label: str = "stderr") -> list[str]:
+    """The last MAX_TAIL_LINES lines of a command's output, under a heading that names what the output is."""
     text = data.decode("utf-8", "backslashreplace").rstrip()
     if not text:
-        return ["stderr was empty"]
-    lines = text.split("\n")[-MAX_STDERR_LINES:]
-    return [f"stderr (last {len(lines)} lines):", *[tidy(line) for line in lines]]
+        return [f"{label} was empty"]
+    lines = text.split("\n")[-MAX_TAIL_LINES:]
+    return [f"{label} (last {len(lines)} lines):", *[tidy(line) for line in lines]]
 
 
 def outcome(r: Run, what: str, timeout: float) -> str:
@@ -239,9 +261,9 @@ def check_program(case: Case, opts: Options) -> list[str]:
     if not want:
         return [f"{case.expected.name} is empty; a case must print something"]
     shim = imports_contracts(case)
-    # `-I` ignores PYTHONPATH and drops the program's own directory from sys.path, so a case with sibling modules or
-    # a `contracts` import runs with `-s` instead: sys.path is its own directory first, then the shim directory.
-    flags = ["-I", "-B"] if case.kind == "single" and not shim else ["-s", "-B"]
+    # Only a case with sibling modules needs its own directory on sys.path; every other case must not see its
+    # neighbors. A `contracts` import is found through PYTHONPATH (see cpython_env).
+    flags = ["-s", "-B"] if case.kind == "modules" else ["-s", "-B", "-P"]
     py = run([sys.executable, *flags, "-X", "utf8", str(case.program)], case.program.parent,
              cpython_env(opts.shim_dir if shim else None), opts.timeout)
     if py.code != 0:
@@ -249,7 +271,8 @@ def check_program(case: Case, opts: Options) -> list[str]:
     if py.out != want:
         return [f"CPython's output differs from {case.expected.name}",
                 *show_diff(want, py.out, case.expected.name, "CPython")]
-    got = run([*opts.pastalean, "run", str(case.program)], ROOT, pastalean_env(), opts.timeout)
+    heap = ["--heap"] if case.kind == "heap" else []
+    got = run([*opts.pastalean, "run", *heap, str(case.program)], ROOT, pastalean_env(), opts.timeout)
     problems: list[str] = []
     if got.code != 0:
         problems.append(outcome(got, "pastalean run", opts.timeout))
@@ -265,28 +288,32 @@ def check_program(case: Case, opts: Options) -> list[str]:
 
 
 def check_reject(case: Case, opts: Options) -> list[str]:
-    """`pastalean translate --strict` must fail, with a message that contains the text of the `.error` file."""
+    """`pastalean translate --strict` must exit with a status above zero and a message that contains the text of the
+    `.error` file. A command that timed out or died from a signal has not rejected anything."""
     needle = case.expected.read_text(encoding="utf-8").strip()
     if not needle:
         return [f"{case.expected.name} is empty; it must hold text that the error contains"]
     r = run([*opts.pastalean, "translate", str(case.program), "--strict", "--no-check"], ROOT, pastalean_env(),
             opts.timeout)
-    if r.code is None:
-        return [outcome(r, "pastalean translate", opts.timeout)]
+    output = r.out + r.err
+    if r.code is None or r.code < 0:
+        return [outcome(r, "pastalean translate", opts.timeout), *output_tail(output, "output")]
     if r.code == 0:
         return [f"translated without an error; expected a rejection containing {needle!r}"]
-    if needle not in (r.out + r.err).decode("utf-8", "replace"):
+    if needle not in output.decode("utf-8", "replace"):
         return [f"{outcome(r, 'pastalean translate', opts.timeout)}, but its output does not contain {needle!r}",
-                *output_tail(r.out + r.err)]
+                *output_tail(output, "output")]
     return []
 
 
 def check(case: Case, opts: Options) -> list[str]:
-    """Run one case: the problems found, or an empty list when it passes."""
+    """Run one case: the problems found, or an empty list when it passes. A half-written case always fails."""
+    if case.kind == "broken":
+        return [case.note]
     try:
         check_case = check_reject if case.kind == "reject" else check_program
         return check_case(case, opts)
-    except Exception as e:  # noqa: BLE001 - a broken case must not hide the others
+    except Exception as e:  # noqa: BLE001 - one failing case must not hide the others
         return [f"harness error: {type(e).__name__}: {e}"]
 
 
@@ -340,13 +367,12 @@ def run_cases(cases: list[Case], opts: Options, jobs: int) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    cases, notes = discover()
-    for note in notes:
-        print(f"warning: {note}", file=sys.stderr)
-    cases = [case for case in cases if args.filter in case.name]
+    cases = [case for case in discover() if args.filter in case.name]
     if args.list:
         for case in cases:
             print(case.name)
+            if case.kind == "broken":
+                print(f"warning: {case.note}", file=sys.stderr)
         return 0
     if not cases:
         print("no fidelity cases found" + (f" matching {args.filter!r}" if args.filter else ""))

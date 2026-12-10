@@ -222,13 +222,17 @@ await into the pure position rather than letting a raw `IO _` leak — see `inli
   `while → for` rewrite).
 - **`tests/test_fidelity.py`** — differential fidelity: a case is a program with CPython's stdout recorded beside it,
   and `pastalean run` must print the same. Cases are found by layout, not listed:
-  `example_scripts/fidelity/<topic>/<name>.py` + `<name>.expected` (PALC compile-checks these too; `<topic>` must not
-  be `terms`, `imports` or `heap`, which it skips, nor a name in `writeInPlaceDirs`, whose `.lean` output it writes
-  beside the `.py`); `tests/fidelity_modules/<name>/` with `main.py`, its sibling modules and `expected.txt` (run from
-  that directory); `tests/fidelity_reject/<name>.py` + `<name>.error` (`translate --strict` must fail with a message
-  containing that text). A case prints deterministic output only (no stdin, clock, randomness, files). Under CPython
-  `from contracts import *` resolves to a temporary copy of `src/transpile/contract_passta.py` (its markers assert,
-  and `Result()` is `None`). Run `uv run python tests/test_fidelity.py [--filter text] [--jobs N] [--list]`.
+  `example_scripts/fidelity/<topic>/<name>.py` + `<name>.expected`; `example_scripts/heap/<name>.py` +
+  `<name>.expected` (run as `pastalean run --heap`; a heap program without an expectation is not a case);
+  `tests/fidelity_modules/<name>/` with `main.py`, its sibling modules, and `expected.txt` (run from that directory);
+  `tests/fidelity_reject/<name>.py` + `<name>.error` (`translate --strict` must fail with a message containing that
+  text). A half-written case fails the run. PALC compile-checks the first two kinds too, so a `<name>.py` must not be
+  a file name in its `skipNames` or `expectUnsupported`, and under `example_scripts/fidelity` no directory on the path
+  may be named `terms`, `imports`, or `heap` (PALC skips them) or listed in `writeInPlaceDirs` (PALC writes the
+  `.lean` output beside the `.py`); PALC matches those names at any depth. A case prints deterministic output only
+  (no stdin, clock, randomness, or files). Under CPython `from contracts import *` resolves to a temporary copy of
+  `src/transpile/contract_passta.py` (its markers assert, and `Result()` is `None`). Run
+  `uv run python tests/test_fidelity.py [--filter text] [--jobs N] [--list]`.
 
 ## Build / run quick reference
 
