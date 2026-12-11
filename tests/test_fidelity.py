@@ -6,23 +6,27 @@ prints, and two kinds check a refusal instead. Cases are found by layout, not li
 - `example_scripts/heap/**/<name>.py` with `<name>.expected` beside it: the same check, with `pastalean run --heap`.
   A program there without an expectation is not a case and draws no warning;
 - `tests/fidelity_modules/<name>/` holding `main.py`, its sibling modules, and `expected.txt`;
-- `tests/fidelity_reject/<name>.py` with `<name>.error` beside it: `pastalean translate --strict` must fail with a
-  message that contains the text in that file;
+- `tests/fidelity_reject/<name>.py` with `<name>.error` beside it: `pastalean translate --strict` must fail, and its
+  standard error must contain the line in that file;
 - `tests/fidelity_abort/<name>.py` with `<name>.error` beside it, for a program that CPython runs to completion but
-  that the runtime has to refuse while it runs: `pastalean run` must exit with a status above zero (not from a signal
-  and not at the timeout), and its standard error must contain the first line of that file. CPython is not run for
-  this kind, and standard output is not compared. Any other failure of the run also exits with a nonzero status,
+  that the runtime has to refuse while it runs: CPython must finish it with status zero, and `pastalean run` must
+  exit with a status above zero (not from a signal and not at the timeout) with the line in that file on its
+  standard error. Standard output is not compared. Any other failure of the run also exits with a nonzero status,
   so that line has to be one that only the runtime's refusal prints.
 
-A half-written case fails the run, even when `--filter` would leave it out: a program without its `.expected` or
-`.error` file (except under `example_scripts/heap`), such a file without its program, or a case directory without
-`main.py` or `expected.txt`.
+A half-written or misplaced case fails the run, even when `--filter` would leave it out: a program without its
+`.expected` or `.error` file (except under `example_scripts/heap`), such a file without its program, a case directory
+without `main.py` or `expected.txt`, a `.py` or `.error` file in a subdirectory of `tests/fidelity_reject` or
+`tests/fidelity_abort`, a file directly in `tests/fidelity_modules`, or, beside a heap program without an expectation,
+a file named like it that is not a `.py`, `.lean` or `.expected` file. Names that start with `.` or `_` are passed
+over. An `.error` file holds one non-blank line.
 
 Where a case compares outputs, CPython's own output must equal the expectation too, so a wrong expectation cannot
-hide. A case that imports `contracts` gets the repository's contract markers under CPython from a copy made in a
-temporary directory.
+hide. Under CPython, `import contracts` finds the repository's contract markers in a copy made in a temporary
+directory, however the program spells the import.
 
-Run with `uv run python tests/test_fidelity.py [--filter TEXT] [--jobs N] [--timeout SECONDS] [--list]`.
+Run with `uv run python tests/test_fidelity.py [--filter TEXT] [--jobs N] [--timeout SECONDS] [--pastalean CMD]
+[--list]`.
 """
 
 from __future__ import annotations
@@ -54,10 +58,6 @@ MAX_DIFF_LINES = 20
 MAX_TAIL_LINES = 15
 MAX_WIDTH = 200
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-CONTRACTS_IMPORT = re.compile(
-    r"\bfrom[ \t]+contracts[ \t]+import\b"
-    r"|\bimport[ \t]+(?:[\w.]+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*contracts\b"
-)
 
 
 @dataclass(frozen=True)
@@ -80,7 +80,7 @@ class Run:
 class Options:
     pastalean: list[str]  # the command that starts pastalean
     timeout: float        # limit for each command, in seconds
-    shim_dir: Path        # holds contracts.py, for the cases that import `contracts`
+    shim_dir: Path        # holds contracts.py; it is the PYTHONPATH of every CPython run
 
 
 def rel(path: Path) -> str:
@@ -89,8 +89,9 @@ def rel(path: Path) -> str:
 
 def find_pairs(directory: Path, kind: str, suffix: str, *, nested: bool, need_expected: bool) -> list[Case]:
     """The cases of `kind` in `directory`: each `<name>.py` that has `<name><suffix>` beside it. A program without
-    one is a "broken" case when `need_expected` is set, and is left out otherwise. An expectation without its
-    program is always a "broken" case."""
+    one is a "broken" case when `need_expected` is set; otherwise it is left out, and a file beside it named like it
+    that is not a `.py`, `.lean` or `<suffix>` file is a "broken" case. An expectation without its program is always a
+    "broken" case, and so is a `.py` or `<suffix>` file in a subdirectory when `nested` is not set."""
     cases: list[Case] = []
     if not directory.is_dir():
         return cases
@@ -102,10 +103,21 @@ def find_pairs(directory: Path, kind: str, suffix: str, *, nested: bool, need_ex
             cases.append(Case(name, kind, program, expected))
         elif need_expected:
             cases.append(Case(name, "broken", program, program, f"{program.name} has no {expected.name} beside it"))
+        else:
+            for near in sorted(p for p in program.parent.iterdir() if p.name.startswith(f"{program.stem}.")):
+                if near.is_file() and near.suffix not in (".py", ".lean", suffix):
+                    note = f"{near.name} is beside {program.name}, which has no {expected.name}"
+                    cases.append(Case(rel(near), "broken", near, near, note))
     for expected in sorted(p for p in find(f"*{suffix}") if p.is_file()):
         if not expected.with_suffix(".py").is_file():
             note = f"{expected.name} has no {expected.stem}.py beside it"
             cases.append(Case(rel(expected.with_suffix("")), "broken", expected, expected, note))
+    if not nested:
+        for stray in sorted(p for p in directory.rglob("*") if p.is_file() and p.suffix in (".py", suffix)):
+            folders = stray.relative_to(directory).parts[:-1]
+            if folders and not any(part.startswith((".", "_")) for part in folders):
+                note = f"{stray.name} is in a subdirectory; the cases of {rel(directory)} sit directly in it"
+                cases.append(Case(rel(stray), "broken", stray, stray, note))
     return cases
 
 
@@ -126,6 +138,9 @@ def discover() -> list[Case]:
                 cases.append(Case(rel(directory), "broken", directory, directory, note))
             else:
                 cases.append(Case(rel(directory), "modules", program, expected))
+        for stray in sorted(p for p in MODULES_DIR.iterdir() if p.is_file() and not p.name.startswith((".", "_"))):
+            note = f"{stray.name} is not in a case directory (one holding main.py and expected.txt)"
+            cases.append(Case(rel(stray), "broken", stray, stray, note))
     cases.sort(key=lambda c: c.name)
     return cases
 
@@ -258,10 +273,13 @@ def outcome(r: Run, what: str, timeout: float) -> str:
 
 # ---- the checks
 
-def imports_contracts(case: Case) -> bool:
-    """Whether a source of the case imports `contracts`; for a case directory, every .py file in it counts."""
-    sources = case.program.parent.rglob("*.py") if case.kind == "modules" else [case.program]
-    return any(CONTRACTS_IMPORT.search(p.read_text(encoding="utf-8", errors="replace")) for p in sources)
+def run_cpython(case: Case, opts: Options) -> Run:
+    """The case's program under CPython, run the same way for every kind that runs CPython."""
+    # Only a case with sibling modules needs its own directory on sys.path; every other case must not see its
+    # neighbors. A `contracts` import is found through PYTHONPATH (see cpython_env).
+    flags = ["-s", "-B"] if case.kind == "modules" else ["-s", "-B", "-P"]
+    return run([sys.executable, *flags, "-X", "utf8", str(case.program)], case.program.parent,
+               cpython_env(opts.shim_dir), opts.timeout)
 
 
 def check_program(case: Case, opts: Options) -> list[str]:
@@ -269,12 +287,7 @@ def check_program(case: Case, opts: Options) -> list[str]:
     want = case.expected.read_bytes()
     if not want:
         return [f"{case.expected.name} is empty; a case must print something"]
-    shim = imports_contracts(case)
-    # Only a case with sibling modules needs its own directory on sys.path; every other case must not see its
-    # neighbors. A `contracts` import is found through PYTHONPATH (see cpython_env).
-    flags = ["-s", "-B"] if case.kind == "modules" else ["-s", "-B", "-P"]
-    py = run([sys.executable, *flags, "-X", "utf8", str(case.program)], case.program.parent,
-             cpython_env(opts.shim_dir if shim else None), opts.timeout)
+    py = run_cpython(case, opts)
     if py.code != 0:
         return [outcome(py, "CPython", opts.timeout), *output_tail(py.err)]
     if py.out != want:
@@ -297,37 +310,43 @@ def check_program(case: Case, opts: Options) -> list[str]:
 
 
 def check_reject(case: Case, opts: Options) -> list[str]:
-    """`pastalean translate --strict` must exit with a status above zero and a message that contains the text of the
-    `.error` file. A command that timed out or died from a signal has not rejected anything."""
-    needle = case.expected.read_text(encoding="utf-8").strip()
-    if not needle:
-        return [f"{case.expected.name} is empty; it must hold text that the error contains"]
+    """`pastalean translate --strict` must exit with a status above zero, and its standard error must contain the line
+    of the `.error` file. A command that timed out or died from a signal has not rejected anything."""
+    needle, problem = needle_of(case.expected)
+    if problem:
+        return [problem]
     r = run([*opts.pastalean, "translate", str(case.program), "--strict", "--no-check"], ROOT, pastalean_env(),
             opts.timeout)
-    output = r.out + r.err
     if r.code is None or r.code < 0:
-        return [outcome(r, "pastalean translate", opts.timeout), *output_tail(output, "output")]
+        return [outcome(r, "pastalean translate", opts.timeout), *output_tail(r.err)]
     if r.code == 0:
-        return [f"translated without an error; expected a rejection containing {needle!r}"]
-    if needle not in output.decode("utf-8", "replace"):
-        return [f"{outcome(r, 'pastalean translate', opts.timeout)}, but its output does not contain {needle!r}",
-                *output_tail(output, "output")]
+        return [f"translated without an error; expected a rejection with {needle!r} on stderr"]
+    if needle not in r.err.decode("utf-8", "replace"):
+        return [f"{outcome(r, 'pastalean translate', opts.timeout)}, but its stderr does not contain {needle!r}",
+                *output_tail(r.err)]
     return []
 
 
-def first_line(path: Path) -> str:
-    """The first line of the file, stripped; empty when the file holds nothing but whitespace."""
-    lines = path.read_text(encoding="utf-8").strip().splitlines()
-    return lines[0].strip() if lines else ""
+def needle_of(path: Path) -> tuple[str, str]:
+    """The one non-blank line of an `.error` file, stripped, with an empty problem; or "" and what is wrong."""
+    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if len(lines) == 1:
+        return lines[0], ""
+    held = f"{len(lines)} non-blank lines" if lines else "nothing but whitespace"
+    return "", f"{path.name} holds {held}; it must hold one line, the text that stderr must contain"
 
 
 def check_abort(case: Case, opts: Options) -> list[str]:
-    """`pastalean run` must exit with a status above zero, and its standard error must contain the first line of the
-    `.error` file. A command that timed out or died from a signal has not refused anything. CPython is not run,
-    because it finishes these programs without a problem, and standard output is not compared."""
-    needle = first_line(case.expected)
-    if not needle:
-        return [f"{case.expected.name} is empty; its first line must be text that stderr contains"]
+    """CPython must run the program to completion with status zero. Then `pastalean run` must exit with a status above
+    zero, and its standard error must contain the line of the `.error` file. A command that timed out or died from a
+    signal has not refused anything, and standard output is not compared."""
+    needle, problem = needle_of(case.expected)
+    if problem:
+        return [problem]
+    py = run_cpython(case, opts)
+    if py.code != 0:
+        return [f"{outcome(py, 'CPython', opts.timeout)}; an abort case's program must finish under CPython",
+                *output_tail(py.err)]
     r = run([*opts.pastalean, "run", str(case.program)], ROOT, pastalean_env(), opts.timeout)
     if r.code is None or r.code < 0:
         return [outcome(r, "pastalean run", opts.timeout), *output_tail(r.err)]
@@ -389,11 +408,13 @@ def run_cases(cases: list[Case], opts: Options, jobs: int) -> int:
                 passed += 1
                 print(f"ok   {case.name}")
             sys.stdout.flush()
-    except KeyboardInterrupt:
+    except BaseException as stop:  # a closed output pipe must stop the commands too
         _stopping.set()
         pool.shutdown(wait=False, cancel_futures=True)
         kill_live()
-        return 130
+        if isinstance(stop, KeyboardInterrupt):
+            return 130
+        raise
     pool.shutdown()
     print(f"RESULT: {passed} passed, {failed} failed, {passed + failed} total")
     return 0 if failed == 0 else 1
@@ -417,11 +438,16 @@ def main(argv: list[str] | None = None) -> int:
         return run_cases(cases, Options(args.pastalean, args.timeout, Path(shim_dir)), args.jobs)
 
 
-def stop_on_sigterm(signum, frame) -> None:
-    """SIGTERM, as a timeout wrapper sends it, takes the same path as Ctrl-C, so the commands started here die too."""
-    raise KeyboardInterrupt
+def stop_on_signal(signum, frame) -> None:
+    """SIGTERM, as a timeout wrapper sends it, and SIGHUP or SIGQUIT, as a closed terminal or Ctrl-\\ sends them,
+    take the same path as Ctrl-C, so the commands started here die too. A second one while stopping does nothing."""
+    if not _stopping.is_set():
+        raise KeyboardInterrupt
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, stop_on_sigterm)
+    signal.signal(signal.SIGTERM, stop_on_signal)
+    for signum in (signal.SIGHUP, signal.SIGQUIT):
+        if signal.getsignal(signum) is not signal.SIG_IGN:  # a caller that ignores it, such as nohup, keeps that
+            signal.signal(signum, stop_on_signal)
     raise SystemExit(main())
