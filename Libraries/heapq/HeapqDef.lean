@@ -2,29 +2,7 @@ import PastaLean.PyAPI
 import Libraries.heapq.Converted
 
 /-!
-# `heapq` for the element types generated programs use
-
-`Libraries.heapq.Converted` is the machine translation of CPython's heap algorithm
-(`cpython/heapq_core.py`). PastaLean infers `list` for that file's unannotated parameters, so every
-function there takes a `List PyAny`. Generated programs hold heaps of `Int`, `Float`, `ℚ`, `String`,
-tuples and class instances, which `PyAny` cannot hold faithfully: it has no tuple, it orders lists by
-their printed elements, and it stores a float as a rational.
-
-So the functions below run `Converted` on a stand-in heap instead. Each element is replaced by its
-rank, the number of distinct values below it. Ranks compare as the elements do, and `heapq` only
-compares elements with `<` and moves them, so `Converted` moves the ranks exactly as CPython moves
-the elements. The ranks are then read back as the original elements, which are never converted.
-
-Elements that compare as equal share a rank, so a rank alone does not say which of them ended where.
-Each element therefore also gets a slot, its place among the elements equal to it, and `Converted`
-runs once per bit of the largest slot: in run `j` an element is boxed as `.float r` when bit `j` of
-its slot is set and as `.int r` otherwise. `PyAny` compares the two as equal, so every run makes the
-same moves, and the boxes at each position spell out the slot of the element there. When no two
-elements are equal, one run is enough.
-
-`nsmallest` and `nlargest` are not in `Converted`: CPython's code for them is iterator plumbing.
-CPython documents them as `sorted(iterable, key=key)[:n]` and as the same with `reverse=True`, and
-that is what they are here, through the stable sort that `sorted` itself lowers to.
+Runs `Converted` on element ranks; exact when `compare` is a total preorder matching Python's `<`.
 -/
 
 namespace Libraries.heapq
@@ -100,7 +78,7 @@ def pyHeapify (xs : List α) : List α :=
 def pyHeappush (h : List α) (x : α) : List α :=
   onRanks (withLast fun e v => (Converted.heappush e v : List PyAny)) (h ++ [x])
 
-/-- The value `heapq.heappop(heap)` returns. -/
+/-- The value `heapq.heappop(heap)` returns: the element default on an empty heap, with no error. -/
 def pyHeappopVal (h : List α) : α :=
   (onRanksPair (fun e => (Converted.heappop e : PyAny × List PyAny)) h).1
 
@@ -108,7 +86,7 @@ def pyHeappopVal (h : List α) : α :=
 def pyHeappopRest (h : List α) : List α :=
   (onRanksPair (fun e => (Converted.heappop e : PyAny × List PyAny)) h).2
 
-/-- The value `heapq.heapreplace(heap, item)` returns. -/
+/-- The value `heapq.heapreplace(heap, item)` returns: `item` on an empty heap, with `IndexError` on stderr. -/
 def pyHeapreplaceVal (h : List α) (x : α) : α :=
   (onRanksPair (withLast fun e v => (Converted.heapreplace e v : PyAny × List PyAny)) (h ++ [x])).1
 
@@ -132,14 +110,14 @@ def pyNsmallest {β : Type} [PyIterable β α] (n : Int) (xs : β) : List α :=
 def pyNlargest {β : Type} [PyIterable β α] (n : Int) (xs : β) : List α :=
   (pySortBy id true xs).take n.toNat
 
-/-- `heapq.nsmallest(n, iterable, key=key)`. -/
-def pyNsmallestKey {β γ : Type} [PyIterable β α] [Ord γ] (n : Int) (xs : β) (key : α → γ) :
-    List α :=
+/-- `heapq.nsmallest(n, iterable, key=key)`. Only the keys are compared, as in CPython. -/
+def pyNsmallestKey {β γ δ : Type} [PyIterable β δ] [Ord γ] (n : Int) (xs : β) (key : δ → γ) :
+    List δ :=
   (pySortBy key false xs).take n.toNat
 
-/-- `heapq.nlargest(n, iterable, key=key)`. -/
-def pyNlargestKey {β γ : Type} [PyIterable β α] [Ord γ] (n : Int) (xs : β) (key : α → γ) :
-    List α :=
+/-- `heapq.nlargest(n, iterable, key=key)`. Only the keys are compared, as in `pyNsmallestKey`. -/
+def pyNlargestKey {β γ δ : Type} [PyIterable β δ] [Ord γ] (n : Int) (xs : β) (key : δ → γ) :
+    List δ :=
   (pySortBy key true xs).take n.toNat
 
 end Libraries.heapq

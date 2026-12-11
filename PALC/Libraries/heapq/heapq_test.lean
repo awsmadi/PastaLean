@@ -2,10 +2,7 @@ import PastaLean
 import Libraries.heapq.HeapqDef
 
 /-!
-The `heapq` functions that generated programs call, at element types `PyAny` cannot hold. Every
-expected layout is CPython's: for distinct elements, the layouts `converted_test.lean` pins on
-`Converted` itself; for elements that compare as equal without being the same value, layouts
-worked out by following CPython's `_siftdown` and `_siftup` step by step.
+Expected layouts are CPython's; for ties they were traced through `_siftdown` and `_siftup`.
 -/
 
 open PastaLean
@@ -80,7 +77,24 @@ private def same : List HeapqTestJob := [⟨0, "p"⟩, ⟨0, "q"⟩, ⟨0, "r"�
 #guard (same.foldl pyHeappush []).map (·.name) == ["p", "q", "r", "s"]
 #guard (drainAll 4 (same.foldl pyHeappush [])).map (·.name) == ["p", "r", "q", "s"]
 
+-- Six equal elements: slots 0 to 5 need three bits, so `Converted` runs three times.
+private def six : List HeapqTestJob :=
+  [⟨0, "p"⟩, ⟨0, "q"⟩, ⟨0, "r"⟩, ⟨0, "s"⟩, ⟨0, "t"⟩, ⟨0, "u"⟩]
+
+#guard (six.foldl pyHeappush []).map (·.name) == ["p", "q", "r", "s", "t", "u"]
+#guard (pyHeapify six).map (·.name) == ["u", "t", "r", "s", "q", "p"]
+#guard (drainAll 6 (pyHeapify six)).map (·.name) == ["u", "r", "p", "q", "t", "s"]
+
+-- An item equal to the root: `heappushpop` returns it, `heapreplace` returns the root.
+private def tied : HeapqTestJob := ⟨1, "x"⟩
+
+#guard (pyHeappushpopVal (pyHeapify jobs) tied).name == "x"
+#guard (pyHeappushpopRest (pyHeapify jobs) tied).map (·.name) == ["c", "e", "a", "d", "b"]
+#guard (pyHeapreplaceVal (pyHeapify jobs) tied).name == "c"
+#guard (pyHeapreplaceRest (pyHeapify jobs) tied).map (·.name) == ["e", "b", "a", "d", "x"]
+
 -- `nsmallest` / `nlargest` are `sorted(...)[:n]`: equal elements keep their order.
+-- CPython's own code agrees: every tie below is between `==` values (equal ints or int keys).
 private def nums : List Int := [5, -2, 9, 0, -2, 7, 3]
 
 #guard pyNsmallest 3 nums == [-2, -2, 0]
@@ -92,6 +106,16 @@ private def nums : List Int := [5, -2, 9, 0, -2, 7, 3]
 #guard pyNlargestKey 3 nums (fun (v : Int) => v.natAbs) == [9, 7, 5]
 #guard (pyNsmallestKey 2 jobs (fun (j : HeapqTestJob) => j.prio)).map (·.name) == ["b", "c"]
 #guard (pyNlargestKey 2 jobs (fun (j : HeapqTestJob) => j.prio)).map (·.name) == ["a", "d"]
+
+/-- Rows with no ordering of their own: `key=` makes `nsmallest`/`nlargest` compare only the keys. -/
+structure HeapqTestRow where
+  name : String
+  score : Int
+
+private def rows : List HeapqTestRow := [⟨"a", 3⟩, ⟨"b", 7⟩, ⟨"c", 5⟩, ⟨"d", 7⟩]
+
+#guard (pyNlargestKey 2 rows (fun (r : HeapqTestRow) => r.score)).map (·.name) == ["b", "d"]
+#guard (pyNsmallestKey 2 rows (fun (r : HeapqTestRow) => r.score)).map (·.name) == ["a", "c"]
 
 /-! The converted module itself, and the property of `PyAny` that `HeapqDef.lean` relies on. -/
 
