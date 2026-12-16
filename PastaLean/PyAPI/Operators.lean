@@ -558,6 +558,56 @@ def pyDivE {α β γ : Type} {m : Type → Type} [PyHDiv α β γ] [PyIsZero β]
        else "division by zero"))
   else pure (a /ₚ b)
 
+/-! The raising forms of `+`, `-` and `*`: an operand pair that CPython has no operator for raises
+`TypeError` through the surrounding exception monad, where the total operator returns a default. A
+statically typed pair either has an instance of its own or does not translate, so only a boxed `PyAny`
+operand can hold such a pair. The instances that raise live with `PyAny`; every other pair takes the
+low-priority instances here, which give the total operator's value. Codegen emits the raising forms
+only inside a `try` body. -/
+
+/-- `a + b` as CPython evaluates it: the value, or the exception CPython raises. -/
+class PyHAddE (α β : Type) (γ : outParam Type) where
+  hAddE : α → β → Except PyException γ
+
+/-- `a - b` as CPython evaluates it: the value, or the exception CPython raises. -/
+class PyHSubE (α β : Type) (γ : outParam Type) where
+  hSubE : α → β → Except PyException γ
+
+/-- `a * b` as CPython evaluates it: the value, or the exception CPython raises. -/
+class PyHMulE (α β : Type) (γ : outParam Type) where
+  hMulE : α → β → Except PyException γ
+
+instance (priority := low) {α β γ : Type} [PyHAdd α β γ] : PyHAddE α β γ where
+  hAddE a b := .ok (a +ₚ b)
+
+instance (priority := low) {α β γ : Type} [PyHSub α β γ] : PyHSubE α β γ where
+  hSubE a b := .ok (a -ₚ b)
+
+instance (priority := low) {α β γ : Type} [PyHMul α β γ] : PyHMulE α β γ where
+  hMulE a b := .ok (a *ₚ b)
+
+/-- `a + b`, raising `TypeError` for an operand pair CPython rejects. It takes the `PyHAdd` instance
+that `a +ₚ b` takes, so the operand types settle, and numeric literals default, as they do there. -/
+def pyAddE {α β γ : Type} {m : Type → Type} [PyHAdd α β γ] [PyHAddE α β γ] [Monad m]
+    [MonadExcept PyException m] (a : α) (b : β) : m γ :=
+  match PyHAddE.hAddE a b with
+  | .ok v => pure v
+  | .error e => throw e
+
+/-- `a - b`, raising `TypeError` for an operand pair CPython rejects (see `pyAddE`). -/
+def pySubE {α β γ : Type} {m : Type → Type} [PyHSub α β γ] [PyHSubE α β γ] [Monad m]
+    [MonadExcept PyException m] (a : α) (b : β) : m γ :=
+  match PyHSubE.hSubE a b with
+  | .ok v => pure v
+  | .error e => throw e
+
+/-- `a * b`, raising `TypeError` for an operand pair CPython rejects (see `pyAddE`). -/
+def pyMulE {α β γ : Type} {m : Type → Type} [PyHMul α β γ] [PyHMulE α β γ] [Monad m]
+    [MonadExcept PyException m] (a : α) (b : β) : m γ :=
+  match PyHMulE.hMulE a b with
+  | .ok v => pure v
+  | .error e => throw e
+
 /-!
 Python-style integer bitwise operators, modelling Python's infinite two's-complement (`-1 & 15 = 15`,
 `x & 1` for a negative `x`) at a fixed 64-bit width — ample for competitive-programming values (which

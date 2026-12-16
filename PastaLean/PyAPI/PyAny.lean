@@ -649,6 +649,103 @@ instance : PyGetItemE String PyAny String where
         | Option.none => .error (PyException.Raise "IndexError" "string index out of range")
     | k => .error (PyException.Raise "TypeError" s!"string indices must be integers, not '{k.typeName}'")
 
+/-! #### Raising arithmetic
+
+`a + b`, `a - b` and `a * b` on boxed values as CPython evaluates them: an operand pair that CPython has
+no operator for raises `TypeError` with CPython's message, where the total `add`, `sub` and `mul` return
+`none`. A pair CPython accepts gives CPython's value, including the pairs the total forms leave at `none`
+(`[1, 2] * 2`, `True * "ab"`, a set difference). A class instance may define the operator method, which a
+boxed value cannot call, so a pair with one keeps the total result. -/
+
+namespace PyAny
+
+private def typeErrorE (msg : String) : Except PyException PyAny :=
+  .error (PyException.Raise "TypeError" msg)
+
+/-- CPython's message for an operator that neither operand's type defines for the other. -/
+private def unsupportedE (op : String) (a b : PyAny) : Except PyException PyAny :=
+  typeErrorE s!"unsupported operand type(s) for {op}: '{a.typeName}' and '{b.typeName}'"
+
+private def isObj : PyAny → Bool
+  | .obj _ _ => true
+  | _ => false
+
+/-- A `str`, `list` or `tuple`: the types that `*` repeats by an integer count. -/
+private def isSeq : PyAny → Bool
+  | .str _ | .list _ | .tuple _ => true
+  | _ => false
+
+/-- `seq * n` for a boxed `str`, `list` or `tuple`; a count of zero or less gives the empty one. -/
+private def repeatSeq (seq : PyAny) (n : Int) : PyAny :=
+  match seq with
+  | .str s => .str (String.join (List.replicate n.toNat s))
+  | .list xs => .list (pyListRepeat xs n)
+  | .tuple xs => .tuple (pyListRepeat xs n)
+  | v => v
+
+/-- `seq * count` with the sequence on either side of the `*`: the repetition for an `int` or `bool`
+count, and for any other count the `TypeError` CPython raises. -/
+private def repeatE (seq count : PyAny) : Except PyException PyAny :=
+  match asInt count with
+  | some n => .ok (repeatSeq seq n)
+  | Option.none => typeErrorE s!"can't multiply sequence by non-int of type '{count.typeName}'"
+
+/-- `a + b` on boxed values, raising `TypeError` for a pair CPython rejects. -/
+def addE (a b : PyAny) : Except PyException PyAny :=
+  if isObj a || isObj b then .ok (add a b)
+  else
+    match a, b with
+    | .str x, .str y => .ok (.str (x ++ y))
+    | .list x, .list y => .ok (.list (x ++ y))
+    | .tuple x, .tuple y => .ok (.tuple (x ++ y))
+    | .str _, r => typeErrorE s!"can only concatenate str (not \"{r.typeName}\") to str"
+    | .list _, r => typeErrorE s!"can only concatenate list (not \"{r.typeName}\") to list"
+    | .tuple _, r => typeErrorE s!"can only concatenate tuple (not \"{r.typeName}\") to tuple"
+    | l, r =>
+        match numBinop (· + ·) (· + ·) l r with
+        | some v => .ok v
+        | Option.none => unsupportedE "+" l r
+
+/-- `a - b` on boxed values, raising `TypeError` for a pair CPython rejects. Two sets subtract, keeping
+the left set's order. -/
+def subE (a b : PyAny) : Except PyException PyAny :=
+  if isObj a || isObj b then .ok (sub a b)
+  else
+    match a, b with
+    | .set x, .set y => .ok (.set (x.filter fun v => !y.any (beq v)))
+    | l, r =>
+        match numBinop (· - ·) (· - ·) l r with
+        | some v => .ok v
+        | Option.none => unsupportedE "-" l r
+
+/-- `a * b` on boxed values, raising `TypeError` for a pair CPython rejects. A `str`, `list` or `tuple`
+on either side repeats by the count on the other (the left one when both are sequences, as CPython
+picks). -/
+def mulE (a b : PyAny) : Except PyException PyAny :=
+  if isObj a || isObj b then .ok (mul a b)
+  else if isSeq a then repeatE a b
+  else if isSeq b then repeatE b a
+  else
+    match numBinop (· * ·) (· * ·) a b with
+    | some v => .ok v
+    | Option.none => unsupportedE "*" a b
+
+end PyAny
+
+instance : PyHAddE PyAny PyAny PyAny where hAddE := PyAny.addE
+instance : PyHSubE PyAny PyAny PyAny where hSubE := PyAny.subE
+instance : PyHMulE PyAny PyAny PyAny where hMulE := PyAny.mulE
+
+/-- Mixed `PyAny op scalar` / `scalar op PyAny`: box the scalar, as the total instances do. Above the
+low-priority instances that give the total operator's value, so a pair with a boxed operand always
+takes the raising form. -/
+instance (priority := mid) {α} [PyToValue α] : PyHAddE PyAny α PyAny where hAddE a b := PyAny.addE a (PyToValue.toValue b)
+instance (priority := mid) {α} [PyToValue α] : PyHAddE α PyAny PyAny where hAddE a b := PyAny.addE (PyToValue.toValue a) b
+instance (priority := mid) {α} [PyToValue α] : PyHSubE PyAny α PyAny where hSubE a b := PyAny.subE a (PyToValue.toValue b)
+instance (priority := mid) {α} [PyToValue α] : PyHSubE α PyAny PyAny where hSubE a b := PyAny.subE (PyToValue.toValue a) b
+instance (priority := mid) {α} [PyToValue α] : PyHMulE PyAny α PyAny where hMulE a b := PyAny.mulE a (PyToValue.toValue b)
+instance (priority := mid) {α} [PyToValue α] : PyHMulE α PyAny PyAny where hMulE a b := PyAny.mulE (PyToValue.toValue a) b
+
 instance : PySetItem PyAny PyAny PyAny where
   setItem v k x :=
     match v, k with
