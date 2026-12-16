@@ -155,7 +155,11 @@ def classSelfThreadingValue (argInfos : Array (TSyntax `ident × Option (TSyntax
   for (argIdent, _) in argInfos do
     if argIdent.getId != `self && bodyElems.any (fun b => jsonMutatesName b argIdent.getId.toString) then
       addVar argIdent.getId
-      paramPrelude := paramPrelude.push (← `(doElem| let mut $argIdent:ident := $argIdent))
+      -- A rebind of the param to another type inside a block that a later read sees gets the `PyAny`
+      -- slot shadow of `mutatedParamShadow`, which takes every later assignment in place, so record it
+      -- as a `let mut` as well.
+      if nestedRebindEscapes bodyElems argIdent.getId.toString then setMutVar argIdent.getId
+      paramPrelude := paramPrelude.push (← mutatedParamShadow argIdent bodyElems)
   let bodyStxArray ← monadicFunctionBodySyntax bodyElems
   let idRun := mkIdent ``Id.run
   -- A routine that raises (a validating `__init__`) runs in its effect monad instead of `Id`.
@@ -191,7 +195,11 @@ def classValueMutatorValue (argInfos : Array (TSyntax `ident × Option (TSyntax 
   for (argIdent, _) in argInfos do
     if argIdent.getId != `self && bodyElems.any (fun b => jsonMutatesName b argIdent.getId.toString) then
       addVar argIdent.getId
-      paramPrelude := paramPrelude.push (← `(doElem| let mut $argIdent:ident := $argIdent))
+      -- A rebind of the param to another type inside a block that a later read sees gets the `PyAny`
+      -- slot shadow of `mutatedParamShadow`, which takes every later assignment in place, so record it
+      -- as a `let mut` as well.
+      if nestedRebindEscapes bodyElems argIdent.getId.toString then setMutVar argIdent.getId
+      paramPrelude := paramPrelude.push (← mutatedParamShadow argIdent bodyElems)
   let old ← valueMutatorRef.get
   valueMutatorRef.set true
   let bodyStxArray ← monadicFunctionBodySyntax bodyElems
