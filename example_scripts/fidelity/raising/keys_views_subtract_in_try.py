@@ -3,8 +3,7 @@ def missing(a: dict[str, int], c: dict[str, int]) -> int:
     try:
         ka = a.keys()
         kc = c.keys()
-        left = ka - kc
-        return len(left)
+        return len(ka - kc)
     except TypeError:
         return -1
 

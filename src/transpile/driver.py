@@ -507,15 +507,66 @@ def _is_keys_view_call(node):
     return isinstance(func, dict) and func.get("node_type") == "Attribute" and func.get("attr") == "keys"
 
 
-def _keeps_total_arithmetic(binop):
-    """`[x] * n` and a `-` on a dict `keys()` view keep their total form: code generation lowers them before
-    it reaches the raising forms (to `pyListRepeat`, and to a set difference built from the views), and
-    neither can raise `TypeError` for the operands it accepts."""
+_SET_OPS = frozenset({"bitand", "bitor", "bitxor", "sub"})
+
+
+def _is_set_like(node, set_names):
+    """Whether code generation may treat `node` as a set or a dict `keys()` view: a set display or
+    comprehension, a `set(...)` or `frozenset(...)` call, a `keys()` call, a set operation with such an
+    operand, or a name in `set_names`. Mirrors, and covers, `jsonIsSetExpr` and `jsonIsKeysViewExpr` in
+    `Codegen.lean`."""
+    if not isinstance(node, dict):
+        return False
+    kind = node.get("node_type")
+    if kind in {"Set", "SetComp"}:
+        return True
+    if kind == "Name":
+        return node.get("id") in set_names
+    if kind == "Call":
+        func = node.get("func")
+        if (isinstance(func, dict) and func.get("node_type") == "Name"
+                and func.get("id") in {"set", "frozenset"}):
+            return True
+        return _is_keys_view_call(node)
+    if kind == "BinOp" and node.get("op") in _SET_OPS:
+        return _is_set_like(node.get("left"), set_names) or _is_set_like(node.get("right"), set_names)
+    return False
+
+
+def _set_like_names(body, initial=frozenset()):
+    """The names that an assignment in `body` (outside nested functions) binds to a set or a `keys()` view,
+    the way code generation records them, which is only through a plain `name = value`, starting from the
+    names in `initial`. A name bound to one anywhere in the body counts everywhere in it, which covers code
+    generation's flow-sensitive record."""
+    assigns = [
+        node for node in _walk_json_nodes(body, skip_nested_function_bodies=True)
+        if node.get("node_type") == "Assign"
+    ]
+    names = set(initial)
+    changed = True
+    while changed:
+        changed = False
+        for node in assigns:
+            if not _is_set_like(node.get("value"), names):
+                continue
+            targets = [node.get("target")] + list(node.get("targets") or [])
+            for target in targets:
+                if (isinstance(target, dict) and target.get("node_type") == "Name"
+                        and target.get("id") not in names):
+                    names.add(target["id"])
+                    changed = True
+    return frozenset(names)
+
+
+def _keeps_total_arithmetic(binop, set_names):
+    """`[x] * n` and a `-` on a set or a dict `keys()` view keep their total form: code generation lowers
+    them before it reaches the raising forms (to `pyListRepeat`, and to a set difference, built from the
+    views where there are any), and neither can raise `TypeError` for the operands it accepts."""
     sides = (binop.get("left"), binop.get("right"))
     if binop.get("op") == "mul":
         return any(isinstance(side, dict) and side.get("node_type") == "List" for side in sides)
     if binop.get("op") == "sub":
-        return any(_is_keys_view_call(side) for side in sides)
+        return any(_is_set_like(side, set_names) for side in sides)
     return False
 
 
@@ -635,8 +686,10 @@ class _RaisingScan:
     The same walk records which calls of module-scope functions sit where they are awaited. A function
     that starts to raise is awaited at every call, so one called anywhere else keeps its total operations."""
 
-    def __init__(self, user_functions):
+    def __init__(self, user_functions, set_names=frozenset()):
         self.user_functions = user_functions
+        #: names the scanned body binds to a set or a `keys()` view (see `_set_like_names`)
+        self.set_names = set_names
         #: `(node, lexically inside a try body)` for each operation that has a raising form
         self.ops = []
         #: `id()` of each call of a module-scope function that code generation awaits in place
@@ -696,7 +749,7 @@ class _RaisingScan:
                     and not _divides_by_nonzero_literal(node.get("right"))):
                 self.ops.append((node, in_try))
             elif (in_try and node.get("op") in _RAISING_TYPE_BINOPS
-                    and not _keeps_total_arithmetic(node)):
+                    and not _keeps_total_arithmetic(node, self.set_names)):
                 self.ops.append((node, in_try))
             self.expr(node.get("left"), in_try)
             self.expr(node.get("right"), in_try)
@@ -790,14 +843,17 @@ def annotate_raising_operations(module_json):
         and _is_main_guard_test(stmt.get("test"))
     ]
 
+    # Names bound to a set or a `keys()` view at module level, the `__main__` guard included, count in
+    # every scanned body, so a `-` on one keeps its total form wherever it sits.
+    module_set_names = _set_like_names(body)
     scans = {}
     for name, fn in functions.items():
-        scan = _RaisingScan(names)
+        scan = _RaisingScan(names, _set_like_names(fn.get("body"), module_set_names))
         scan.block(fn.get("body"), False)
         scans[name] = scan
     guard_scans = []
     for guard in guards:
-        scan = _RaisingScan(names)
+        scan = _RaisingScan(names, module_set_names)
         scan.block(guard.get("body"), False)
         guard_scans.append(scan)
     all_scans = list(scans.values()) + guard_scans

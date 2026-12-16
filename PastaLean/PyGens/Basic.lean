@@ -822,11 +822,7 @@ def binOpSyntax : (kind : SyntaxNodeKind) → Json →
           let fromListIdent := mkIdent ``PastaLean.pySetFromList
           let l ← if lView then `($fromListIdent $leftCode) else pure leftCode
           let r ← if rView then `($fromListIdent $rightCode) else pure rightCode
-          let t ← binOpApplyTerm op l r
-          -- A set operation on views cannot raise `TypeError`, so a `-` the driver marked keeps the
-          -- total term, wrapped in `pure` so that the consumer's await stays well typed.
-          if isRaisingOpJson json then return ← `(pure $t)
-          return t
+          return ← binOpApplyTerm op l r
     -- An operator the driver marked as observable (`_raising_op`) is the raising form, an action that
     -- the consumer awaits; every other operator keeps the total term.
     if let some t ← raisingBinOpTerm? json op leftCode rightCode then return t
