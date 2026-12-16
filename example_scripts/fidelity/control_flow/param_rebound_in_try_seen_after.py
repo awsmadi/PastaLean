@@ -3,7 +3,8 @@
 
 def parse_or_wrap(a):
     try:
-        a = [int(a), 0]
+        n = int(a)
+        a = [n, 0]
     except ValueError:
         a = [a]
     return len(a)
