@@ -332,7 +332,7 @@ partial def inlineEffectfulTerm (json : Json) : PygenM (TSyntax `term) := do
       let .ok rightJson := json.getObjValAs? Json "right" | throwError s!"BinOp node missing 'right': {json}"
       let leftCode ← inlineEffectfulTerm leftJson
       let rightCode ← inlineEffectfulTerm rightJson
-      -- A division the driver marked as observable (`_raising_op`): the raising form, awaited in place.
+      -- An operator the driver marked as observable (`_raising_op`): the raising form, awaited in place.
       if let some t ← raisingBinOpTerm? json op leftCode rightCode then return ← `((← $t:term))
       let t ← binOpApplyTerm op leftCode rightCode
       -- An operator dunder that raises (`effect_mode` stamped by TypeInfer) yields an action.

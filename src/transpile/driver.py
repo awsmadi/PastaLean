@@ -473,6 +473,12 @@ def _annotate_direct_io_calls(node):
 #: difference only where something observes the exception, so `annotate_raising_operations` marks these
 #: operations there and code generation emits their raising forms.
 _RAISING_BINOPS = frozenset({"floordiv", "mod", "div"})
+#: `+`, `-` and `*` raise `TypeError` for an operand pair CPython has no operator for, which only a boxed
+#: (`PyAny`) operand can hold; their raising forms give the total operator's value for every other pair.
+#: They are marked only inside a `try` body. A function that holds a `try` handles exceptions already, so
+#: no function changes its effect for them, where marking every `+` a `try` reaches through calls would
+#: make arithmetic helpers exception-effectful.
+_RAISING_TYPE_BINOPS = frozenset({"add", "sub", "mul"})
 _RAISING_AUGOPS = frozenset({"floordiv", "mod"})
 _RAISING_CASTS = frozenset({"int", "float", "__pl_first"})
 
@@ -491,6 +497,26 @@ def _is_string_format(binop):
         left.get("node_type") == "JoinedStr"
         or (left.get("node_type") == "Constant" and isinstance(left.get("value"), str))
     )
+
+
+def _is_keys_view_call(node):
+    """`d.keys()`: a set-like view that code generation turns into a set before a set operation."""
+    if not (isinstance(node, dict) and node.get("node_type") == "Call" and not node.get("args")):
+        return False
+    func = node.get("func")
+    return isinstance(func, dict) and func.get("node_type") == "Attribute" and func.get("attr") == "keys"
+
+
+def _keeps_total_arithmetic(binop):
+    """`[x] * n` and a `-` on a dict `keys()` view keep their total form: code generation lowers them before
+    it reaches the raising forms (to `pyListRepeat`, and to a set difference built from the views), and
+    neither can raise `TypeError` for the operands it accepts."""
+    sides = (binop.get("left"), binop.get("right"))
+    if binop.get("op") == "mul":
+        return any(isinstance(side, dict) and side.get("node_type") == "List" for side in sides)
+    if binop.get("op") == "sub":
+        return any(_is_keys_view_call(side) for side in sides)
+    return False
 
 
 def _is_non_finite_float_literal(call):
@@ -669,6 +695,9 @@ class _RaisingScan:
             if (node.get("op") in _RAISING_BINOPS and not _is_string_format(node)
                     and not _divides_by_nonzero_literal(node.get("right"))):
                 self.ops.append((node, in_try))
+            elif (in_try and node.get("op") in _RAISING_TYPE_BINOPS
+                    and not _keeps_total_arithmetic(node)):
+                self.ops.append((node, in_try))
             self.expr(node.get("left"), in_try)
             self.expr(node.get("right"), in_try)
         elif kind == "UnaryOp":
@@ -723,7 +752,8 @@ def annotate_raising_operations(module_json):
     """Mark the partial operations that a `try` can observe raising: `x[i]` and `d[k]` (`IndexError`,
     `KeyError`), `a // b`, `a % b` and `a / b` (`ZeroDivisionError`), `int(s)` and `float(s)`
     (`ValueError`), `next(iter(xs))` (`StopIteration`) and an `assert` whose test and message cannot
-    raise (`AssertionError`).
+    raise (`AssertionError`). `a + b`, `a - b` and `a * b` (`TypeError` for boxed operands) are marked
+    only where they sit in a `try` body itself (see `_RAISING_TYPE_BINOPS`).
 
     The runtime evaluates each of these as a total function that returns a default where Python
     raises (the run twin leaves an `assert` out altogether), which keeps pure code pure
