@@ -1273,6 +1273,12 @@ def callSyntaxDoElem (json : Json) : PygenM (TSyntax `doElem) := do
               else if attr == "pop" && argsArray.size == 1 && json.getObjValAs? String "_seq" != .ok "array" then
                 pure (``PastaLean.pyPopOneRest, argCodes)
               else pure (rebuildFn, argCodes)
+            -- A pop the driver marked `_raising_op` takes the raising statement form, awaited in place: a
+            -- missing key or an index out of range throws, and the receiver is left as it was.
+            if attr == "pop" && isRaisingOpJson json then
+              if let some raisingFn := raisingPopFn? rebuildFn then
+                return ← mutatingMethodDoElem valueJson fun recv =>
+                  `((← $(mkIdent raisingFn):term $recv $rebuildArgs*))
             let fnIdent := mkIdent rebuildFn
             return ← mutatingMethodDoElem valueJson fun recv => `($fnIdent $recv $rebuildArgs*)
 

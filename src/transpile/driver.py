@@ -471,7 +471,8 @@ def _annotate_direct_io_calls(node):
 #: Partial operations that the runtime evaluates as total functions: where Python raises they return a
 #: default value and log a line, so a `try` around one never sees the exception. A program can tell the
 #: difference only where something observes the exception, so `annotate_raising_operations` marks these
-#: operations there and code generation emits their raising forms.
+#: operations there and code generation emits their raising forms. Pops are recognized by
+#: `_is_raising_pop`.
 _RAISING_BINOPS = frozenset({"floordiv", "mod", "div"})
 _RAISING_AUGOPS = frozenset({"floordiv", "mod"})
 _RAISING_CASTS = frozenset({"int", "float", "__pl_first"})
@@ -570,6 +571,45 @@ def _cannot_raise(node):
     return False
 
 
+def _is_raising_pop(node):
+    """`x.pop()`, `x.pop(i)` or `d.pop(k)` on a variable, with no keywords and no `*args`: a pop that raises
+    `IndexError` or `KeyError` where the runtime's total form returns a default. A two-argument
+    `d.pop(k, default)` never raises. Code generation has the raising form only for a pop it lowers as a
+    value read plus an update of the receiver, so `_RaisingScan` records one only where it is the whole
+    value of an assignment to a name, of an augmented assignment or of a `return`, or a statement of its
+    own. A pop anywhere else keeps its total form. So do the pops of class methods, as every operation
+    there does, and those of a function that hands a mutated parameter back (`annotate_threaded_params`)
+    unless it raises already: popping a parameter makes a function such a function, so a pop on a
+    parameter outside a `try` of its own function stays total."""
+    if not (isinstance(node, dict) and node.get("node_type") == "Call"):
+        return False
+    func = node.get("func")
+    if not (isinstance(func, dict) and func.get("node_type") == "Attribute" and func.get("attr") == "pop"):
+        return False
+    receiver = func.get("value")
+    if not (isinstance(receiver, dict) and receiver.get("node_type") == "Name"):
+        return False
+    args = node.get("args") or []
+    if len(args) > 1 or node.get("keywords"):
+        return False
+    return not any(isinstance(arg, dict) and arg.get("node_type") == "Starred" for arg in args)
+
+
+def _program_defines_pop_method(module_json):
+    """Whether a class of the program defines a method named `pop`. Class dispatch runs after
+    `annotate_raising_operations` and may resolve an `x.pop(...)` call to that method, which is not a
+    container pop, so no pop is marked raising then."""
+    for node in _walk_json_nodes(module_json):
+        if node.get("node_type") != "ClassDef":
+            continue
+        for key in ("methods", "body"):
+            members = node.get(key)
+            if isinstance(members, list) and any(
+                    isinstance(member, dict) and member.get("name") == "pop" for member in members):
+                return True
+    return False
+
+
 def _assert_parts_cannot_raise(stmt):
     """Whether an `assert`'s test and message evaluate without raising (see `_cannot_raise`). The scan does not
     look inside them, so only such an assert raises `AssertionError` and nothing else first."""
@@ -609,8 +649,10 @@ class _RaisingScan:
     The same walk records which calls of module-scope functions sit where they are awaited. A function
     that starts to raise is awaited at every call, so one called anywhere else keeps its total operations."""
 
-    def __init__(self, user_functions):
+    def __init__(self, user_functions, pops=True):
         self.user_functions = user_functions
+        #: whether a pop may be recorded (see `_is_raising_pop` and `_program_defines_pop_method`)
+        self.pops = pops
         #: `(node, lexically inside a try body)` for each operation that has a raising form
         self.ops = []
         #: `id()` of each call of a module-scope function that code generation awaits in place
@@ -641,8 +683,13 @@ class _RaisingScan:
                 if (kind == "AugAssign" and stmt.get("op") in _RAISING_AUGOPS
                         and not _divides_by_nonzero_literal(stmt.get("value"))):
                     self.ops.append((stmt, in_try))
+                # `v = xs.pop(i)` and `total += d.pop(k)`. An assignment to a subscript or an attribute
+                # can lower its value another way, so only a name target counts there.
+                if kind == "AugAssign" or target.get("node_type") == "Name":
+                    self.pop(stmt.get("value"), in_try)
                 self.expr(stmt.get("value"), in_try)
         elif kind in {"Return", "Expr"}:
+            self.pop(stmt.get("value"), in_try)
             self.expr(stmt.get("value"), in_try)
         elif kind == "Assert":
             # A failing assert throws `AssertionError` in the run twin. Its test and message are not
@@ -660,6 +707,11 @@ class _RaisingScan:
             self.block(stmt.get("orelse"), in_try)
         elif kind == "With":
             self.block(stmt.get("body"), in_try)
+
+    def pop(self, node, in_try):
+        """Record `node` when it is a pop that raises (`_is_raising_pop`)."""
+        if self.pops and _is_raising_pop(node):
+            self.ops.append((node, in_try))
 
     def expr(self, node, in_try):
         if not isinstance(node, dict):
@@ -721,9 +773,10 @@ class _RaisingScan:
 
 def annotate_raising_operations(module_json):
     """Mark the partial operations that a `try` can observe raising: `x[i]` and `d[k]` (`IndexError`,
-    `KeyError`), `a // b`, `a % b` and `a / b` (`ZeroDivisionError`), `int(s)` and `float(s)`
-    (`ValueError`), `next(iter(xs))` (`StopIteration`) and an `assert` whose test and message cannot
-    raise (`AssertionError`).
+    `KeyError`), `xs.pop(i)`, `xs.pop()` and `d.pop(k)` (`IndexError`, `KeyError`; see `_is_raising_pop`),
+    `a // b`, `a % b` and `a / b` (`ZeroDivisionError`), `int(s)` and `float(s)` (`ValueError`),
+    `next(iter(xs))` (`StopIteration`) and an `assert` whose test and message cannot raise
+    (`AssertionError`).
 
     The runtime evaluates each of these as a total function that returns a default where Python
     raises (the run twin leaves an `assert` out altogether), which keeps pure code pure
@@ -760,14 +813,15 @@ def annotate_raising_operations(module_json):
         and _is_main_guard_test(stmt.get("test"))
     ]
 
+    pops = not _program_defines_pop_method(module_json)
     scans = {}
     for name, fn in functions.items():
-        scan = _RaisingScan(names)
+        scan = _RaisingScan(names, pops)
         scan.block(fn.get("body"), False)
         scans[name] = scan
     guard_scans = []
     for guard in guards:
-        scan = _RaisingScan(names)
+        scan = _RaisingScan(names, pops)
         scan.block(guard.get("body"), False)
         guard_scans.append(scan)
     all_scans = list(scans.values()) + guard_scans

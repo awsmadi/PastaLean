@@ -192,6 +192,15 @@ instance [Inhabited ν] : PyPopOneVal (PyDict κ ν) κ ν where
     | some v => v
     | none => PastaLean.pyPanic "KeyError"
 
+/-- The raising `d.pop(k)` (`PyPopOneValE`), for a pop the program can observe: a missing key raises
+`KeyError` whose message is the key's `repr`, as the raising `d[k]` does. Without it the low-priority
+instance over `PyPopOneVal` would read a missing key as the panicking default. -/
+instance [PyPrintable κ] : PyPopOneValE (PyDict κ ν) κ ν where
+  popOneValueE d k :=
+    match d.map.get? k with
+    | some v => .ok v
+    | none => .error (PyException.Raise "KeyError" (pyReprify k))
+
 /-- `d.popitem()` removes the last key in insertion order; an empty dict raises `KeyError`. -/
 instance : PyPopItemRest (PyDict κ ν) where
   popItemRest d :=

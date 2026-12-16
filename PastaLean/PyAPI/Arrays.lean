@@ -86,6 +86,15 @@ def pyArrayPopValue {α : Type} [Inhabited α] (xs : Array α) (idx : Int := -1)
 def pyArrayPopRest {α : Type} (xs : Array α) (idx : Int := -1) : Array α :=
   if idx == -1 && xs.size > 0 then xs.pop else (pyPopRest xs.toList idx).toArray
 
+/-- The raising `pop()` / `pop(idx)` on an array-backed list: the `IndexError`s of the `List` instance,
+and O(1) reads. -/
+instance {α : Type} : PyPopValSeqE (Array α) α where
+  popValAtE xs idx := pyPopAtE xs.size (fun i => xs[i]?) idx
+
+/-- The array after `pop(idx)`, so the raising statement form `pyPopRestE` takes an array-backed list. -/
+instance {α : Type} : PyPopRestSeq (Array α) where
+  popRestAt xs idx := pyArrayPopRest xs idx
+
 /-- `deque.popleft()` head element. -/
 def pyArrayPopLeftValue {α : Type} [Inhabited α] (xs : Array α) : α :=
   if xs.size > 0 then xs[0]! else default

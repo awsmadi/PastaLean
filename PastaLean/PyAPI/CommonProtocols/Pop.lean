@@ -1,5 +1,6 @@
 import PastaLean.Imports
 import PastaLean.PyAPI.Dicts
+import PastaLean.PyAPI.PyPrint
 
 namespace PastaLean
 
@@ -95,6 +96,80 @@ def pyPopOneValue {σ ι α : Type} [PyPopOneVal σ ι α] (c : σ) (i : ι) : �
 /-- The container after `container.pop(key_or_index)`. -/
 def pyPopOneRest {σ ι : Type} [PyPopOneRest σ ι] (c : σ) (i : ι) : σ := PyPopOneRest.popOneRest c i
 
+/-! The raising forms of `pop`. Where CPython raises, the total forms above return a default: an empty
+list or an index past either end (`IndexError`), a missing dict key or an empty set (`KeyError`). Codegen
+emits a raising form only where the program can observe the exception (a pop the driver marked
+`_raising_op`), as for `PyGetItemE`. A container with only a total instance keeps its total behavior
+through the low-priority instances below. -/
+
+/-- The element at `idx` of a sequence of length `len` (read with `get?`), or the `IndexError` CPython's
+`pop` raises: `pop from empty list` for an empty sequence whatever the index, `pop index out of range`
+for an index past either end. -/
+def pyPopAtE {α : Type} (len : Nat) (get? : Nat → Option α) (idx : Int) : Except PyException α :=
+  if len == 0 then .error (PyException.Raise "IndexError" "pop from empty list")
+  else
+    let i := pyPopIndex len idx
+    if i < 0 then .error (PyException.Raise "IndexError" "pop index out of range")
+    else
+      match get? i.toNat with
+      | some v => .ok v
+      | none => .error (PyException.Raise "IndexError" "pop index out of range")
+
+/-- The raising form of `PyPopValSeq`: the element `pop()` or `pop(idx)` takes, or the exception CPython
+raises. -/
+class PyPopValSeqE (σ : Type) (α : outParam Type) where popValAtE : σ → Int → Except PyException α
+
+/-- A container that only has the total instance never raises. Low priority, so every raising instance
+wins. -/
+instance (priority := low) {σ α : Type} [PyPopValSeq σ α] : PyPopValSeqE σ α where
+  popValAtE xs idx := .ok (PyPopValSeq.popValAt xs idx)
+
+instance {α : Type} : PyPopValSeqE (List α) α where
+  popValAtE xs idx := pyPopAtE xs.length (fun i => xs[i]?) idx
+
+/-- The raising form of `PyPopOneVal`: the value `pop(i)` or `pop(k)` returns, or the exception CPython
+raises. -/
+class PyPopOneValE (σ : Type) (ι α : outParam Type) where popOneValueE : σ → ι → Except PyException α
+
+/-- A container that only has the total instance never raises. Low priority, so every raising instance
+wins. -/
+instance (priority := low) {σ ι α : Type} [PyPopOneVal σ ι α] : PyPopOneValE σ ι α where
+  popOneValueE c i := .ok (PyPopOneVal.popOneValue c i)
+
+instance {α : Type} : PyPopOneValE (List α) Int α where
+  popOneValueE xs i := pyPopAtE xs.length (fun j => xs[j]?) i
+
+/-- The element `pop()` or `pop(idx)` takes (defaulting to the last), raising through the surrounding
+exception monad. -/
+def pyPopValueE {σ α : Type} {m : Type → Type} [PyPopValSeqE σ α] [Monad m]
+    [MonadExcept PyException m] (xs : σ) (idx : Int := -1) : m α :=
+  match PyPopValSeqE.popValAtE xs idx with
+  | .ok v => pure v
+  | .error e => throw e
+
+/-- The container after a `pop()` or `pop(idx)` statement, raising through the surrounding exception
+monad: the exception the value read raises, else the container without that element. -/
+def pyPopRestE {σ α : Type} {m : Type → Type} [PyPopValSeqE σ α] [PyPopRestSeq σ] [Monad m]
+    [MonadExcept PyException m] (xs : σ) (idx : Int := -1) : m σ :=
+  match PyPopValSeqE.popValAtE xs idx with
+  | .ok _ => pure (pyPopRest xs idx)
+  | .error e => throw e
+
+/-- The value `container.pop(key_or_index)` returns, raising through the surrounding exception monad. -/
+def pyPopOneValueE {σ ι α : Type} {m : Type → Type} [PyPopOneValE σ ι α] [Monad m]
+    [MonadExcept PyException m] (c : σ) (i : ι) : m α :=
+  match PyPopOneValE.popOneValueE c i with
+  | .ok v => pure v
+  | .error e => throw e
+
+/-- The container after a `container.pop(key_or_index)` statement, raising through the surrounding
+exception monad: the exception the value read raises, else the container without that entry. -/
+def pyPopOneRestE {σ ι α : Type} {m : Type → Type} [PyPopOneValE σ ι α] [PyPopOneRest σ ι] [Monad m]
+    [MonadExcept PyException m] (c : σ) (i : ι) : m σ :=
+  match PyPopOneValE.popOneValueE c i with
+  | .ok _ => pure (pyPopOneRest c i)
+  | .error e => throw e
+
 /-- Instance for popping from a HashMap. -/
 instance [BEq α] [Hashable α] : PyPop (Std.HashMap α β) α β where
   pyPop m key default := pyDictPop m key default
@@ -121,6 +196,14 @@ instance [BEq α] [Hashable α] [Inhabited β] : PyPopOneVal (Std.HashMap α β)
     match m.get? k with
     | some v => v
     | none => pyPanic "KeyError"
+
+/-- The raising `d.pop(k)` on a plain `Std.HashMap`: a missing key raises `KeyError` whose message is the
+key's `repr`, as the raising `d[k]` does. -/
+instance [BEq α] [Hashable α] [PyPrintable α] : PyPopOneValE (Std.HashMap α β) α β where
+  popOneValueE m k :=
+    match m.get? k with
+    | some v => .ok v
+    | none => .error (PyException.Raise "KeyError" (pyReprify k))
 
 def pyDictKeyPopValue [PyDictKeyPop δ κ ν] (d : δ) (key : κ) : ν := PyDictKeyPop.keyPopValue d key
 def pyDictKeyPopRest [PyDictKeyPop δ κ ν] (d : δ) (key : κ) : δ := PyDictKeyPop.keyPopRest d key
