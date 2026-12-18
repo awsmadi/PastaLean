@@ -265,7 +265,7 @@ compile-checks the emitted Lean, so it catches a library that breaks codegen or 
 not run anything. No library's runtime *semantics* are regression-tested end-to-end except through
 `tests/test_libraries.py`, which is why the `example_scripts/libraries/` file is not optional.
 
-`pandas`, `sortedcontainers`, `hashlib` and `string` have no `.py` anywhere under
+`pandas`, `sortedcontainers` and `string` have no `.py` anywhere under
 `example_scripts/` today, so PALC does not even compile-check a program that imports them. `string`
 has no Lean unit check either.
 

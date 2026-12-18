@@ -81,7 +81,8 @@ def pythonMethodMap? (attr : String) : Option Lean.Name :=
   -- Common
   | "clear"      => some ``pyClear
   | "update"     => some ``pyUpdate
-  | "encode" | "decode" => some ``pyStringEncodeDummy
+  | "encode"     => some ``pyStringEncode
+  | "decode"     => some ``pyBytesDecode
   | "pop"        => some ``pyPop
   | "count"      => some ``pyCount
   | "find"        => some ``pyFind
