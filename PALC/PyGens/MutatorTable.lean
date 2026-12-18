@@ -1,4 +1,5 @@
 import PastaLean.PyGens.Calls.CallExpr
+import PastaLean.PyGens.UseCases.ListComp
 
 /-!
 # The mutator table has exactly one source of truth
@@ -33,3 +34,27 @@ open Lean PastaLean
 #guard ["append", "appendleft", "extend", "extendleft", "insert"].all Libraries.builtinMutatorGrows
 
 #guard !(["pop", "remove", "clear", "sort", "discard"].any Libraries.builtinMutatorGrows)
+
+/-! ### Library members that return a value and change state
+
+A comprehension whose element calls such a member (`heappop(h)`, `heappushpop(h, v)`) cannot be a
+pure `map`. `Desugar` opens it into a loop where it is evaluated once; anywhere else
+`imperativeComprehensionElement` must reject it. Both decide from the member's `mutator` in the
+library's own table (`valueRestFns?`), so every such member counts, whatever its name. -/
+
+/-- A call of `moduleName.memberName` with no arguments, stamped the way the Python driver stamps a
+library reference. -/
+private def libraryMemberCall (moduleName memberName : String) : Json :=
+  Json.mkObj [("node_type", .str "Call"),
+    ("func", Json.mkObj [("node_type", .str "Name"), ("id", .str memberName),
+      ("library_module", .str moduleName), ("library_member", .str memberName)]),
+    ("args", Json.arr #[]), ("keywords", Json.mkObj [])]
+
+-- The heapq members that pop or replace, CPython's private max-heap half included.
+#guard ["heappop", "heapreplace", "heappushpop", "_heappop_max", "_heapreplace_max"].all fun n =>
+  imperativeComprehensionElement (libraryMemberCall "heapq" n)
+
+-- Every library member whose mutator also yields a value, in every library.
+#guard Libraries.behaviourTable.all fun (m, es) => es.all fun (n, b) =>
+  !(b.mutator.any (·.valueRestFns?.isSome))
+    || imperativeComprehensionElement (libraryMemberCall m n)
