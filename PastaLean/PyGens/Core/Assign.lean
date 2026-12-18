@@ -995,6 +995,12 @@ partial def assignBackToReceiver (recvJson : Json) (newVal : TSyntax `term) :
       throwError "A mutating method needs a variable, subscript, or attribute receiver (`xs.append(v)`, \
         `g[i].append(v)`, `self.h.append(v)`) under value semantics."
 
+/-- Whether a `del` target is a subscript or an attribute: a change that has to be stored back. -/
+def deleteTargetNeedsStore (target : Json) : Bool :=
+  match target.getObjValAs? String "node_type" with
+  | .ok "Subscript" | .ok "Attribute" => true
+  | _ => false
+
 /- map to noop-/
 @[pygen "Delete"]
 def deleteSyntax : (kind : SyntaxNodeKind) → Json →
@@ -1002,10 +1008,16 @@ def deleteSyntax : (kind : SyntaxNodeKind) → Json →
   | `term, json => do
     let .ok targetsJson := json.getObjValAs? Json "targets" | throwError
       s!"Delete node does not have a 'targets' field or it is not a JSON value: {json}"
+    -- A subscript or attribute target must be stored back, which a term cannot do; a function body
+    -- then falls over to the monadic lowering, as for `pop`.
+    if let .arr arr := targetsJson then
+      if arr.any deleteTargetNeedsStore then
+        throwError "A module-level `del` of a subscript or attribute is not supported; put it \
+          inside a function."
     let _ ← match targetsJson with
       | .arr arr => arr.mapM (fun targetJson => getCode targetJson `term)
       | _ => throwError s!"Delete node 'targets' field is not an array: {targetsJson}"
-    -- We currently do not support deletion semantics, so we simply return `()`.
+    -- `del x` on a plain name is a binding removal with no runtime effect here, so return `()`.
     `(())
   | `doElem, json => do
     let .ok targetsJson := json.getObjValAs? Json "targets" | throwError
@@ -1038,10 +1050,16 @@ def deleteSyntax : (kind : SyntaxNodeKind) → Json →
   | `command, json => do
     let .ok targetsJson := json.getObjValAs? Json "targets" | throwError
       s!"Delete node does not have a 'targets' field or it is not a JSON value: {json}"
+    -- A subscript or attribute target would change a module-level value that has no top-level form to
+    -- store the change back into.
+    if let .arr arr := targetsJson then
+      if arr.any deleteTargetNeedsStore then
+        throwError "A module-level `del` of a subscript or attribute is not supported; put it \
+          inside a function."
     let _ ← match targetsJson with
       | .arr arr => arr.mapM (fun targetJson => getCode targetJson `term)
       | _ => throwError s!"Delete node 'targets' field is not an array: {targetsJson}"
-    -- We currently do not support deletion semantics, so we simply return `()`.
+    -- `del x` on a plain name is a binding removal with no runtime effect here, so emit `def del := ()`.
     `(command| def del := ())
   | _, _ => throwError s!"Unsupported syntax category for Delete node"
 
