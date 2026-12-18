@@ -15,6 +15,21 @@ open PastaLean
 #guard_msgs in
 #eval pyStringSplitLines "line1\nline2\nline3"
 
+-- splitlines: the ten boundary code points, `\r\n` as one boundary, keepends, U+001F excluded.
+#guard pyStringSplitlines "a\r\nb" == ["a", "b"]
+#guard pyStringSplitlines "a\n\rb" == ["a", "", "b"]
+#guard pyStringSplitlines (String.ofList ['a', Char.ofNat 0x0b, 'b']) == ["a", "b"]
+#guard pyStringSplitlines (String.ofList ['a', Char.ofNat 0x85, 'b', Char.ofNat 0x2028, 'c', Char.ofNat 0x2029, 'd'])
+  == ["a", "b", "c", "d"]
+#guard pyStringSplitlines (String.ofList ['a', Char.ofNat 0x1f, 'b'])
+  == [String.ofList ['a', Char.ofNat 0x1f, 'b']]
+#guard pyStringSplitlines "a\nb\n" == ["a", "b"]
+#guard pyStringSplitlines "" == ([] : List String)
+#guard pyStringSplitlines "\n" == [""]
+#guard pyStringSplitlines "a\r\nb" (keepends := true) == ["a\r\n", "b"]
+#guard pyStringSplitlines "a\nb" true == ["a\n", "b"]
+#guard pyStringSplitlines "a\n\rb" true == ["a\n", "\r", "b"]
+
 /-- info: "a-b-c" -/
 #guard_msgs in
 #eval pyJoin "-" ["a", "b", "c"]
