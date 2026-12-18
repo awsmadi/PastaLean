@@ -517,10 +517,78 @@ def optMutParamsOf (json : Json) : Array (String × String) :=
     | .ok n, .ok c => some (n, c)
     | _, _ => none
 
+/-- Is `stmt` an assignment to the bare name `name` whose target TypeInfer stamped `PyAny`, i.e. a
+rebind to a value of another type (`a = [a]` on a `str` parameter)? Unless the slot is already
+`PyAny`, the `Assign` lowering binds such a value to a fresh `let mut a'rbN` and renames later reads. -/
+def isPyAnyRebindOf (stmt : Json) (name : String) : Bool :=
+  stmt.getObjValAs? String "node_type" == .ok "Assign"
+    && (stmt.getObjVal? "target").toOption.any fun t =>
+      t.getObjValAs? String "node_type" == .ok "Name"
+        && t.getObjValAs? String "id" == .ok name
+        && (t.getObjVal? "_ty").toOption.any fun ty => ty.getObjValAs? String "id" == .ok "PyAny"
+
+/-- Does `json` hold an `isPyAnyRebindOf name` assignment at any depth, without descending into a
+nested function/lambda/class scope (which binds its own `name`)? -/
+partial def containsPyAnyRebind (json : Json) (name : String) : Bool :=
+  match json with
+  | .arr elems => elems.toList.any (fun e => containsPyAnyRebind e name)
+  | .obj fields =>
+      match json.getObjValAs? String "node_type" with
+      | .ok "FunctionDef" | .ok "AsyncFunctionDef" | .ok "Lambda" | .ok "ClassDef" => false
+      | _ => isPyAnyRebindOf json name || fields.toList.any (fun (_, v) => containsPyAnyRebind v name)
+  | _ => false
+
+/-- The statement lists a compound statement runs, each paired with whether it is a loop body (run
+again, so what one pass binds is read by the next). -/
+def nestedStmtLists (stmt : Json) : Array (Bool × Array Json) :=
+  let block (j : Json) (key : String) : Array Json := (j.getObjValAs? (Array Json) key).toOption.getD #[]
+  match stmt.getObjValAs? String "node_type" with
+  | .ok "If" | .ok "With" => #[(false, block stmt "body"), (false, block stmt "orelse")]
+  | .ok "For" | .ok "While" => #[(true, block stmt "body"), (false, block stmt "orelse")]
+  | .ok "Try" =>
+      #[(false, block stmt "body"), (false, block stmt "orelse"), (false, block stmt "finalbody")]
+        ++ (block stmt "handlers").map (fun h => (false, block h "body"))
+  | .ok "Match" => (block stmt "cases").map (fun c => (false, block c "body"))
+  | _ => #[]
+
+/-- Would a rebind of `name` to another type (`isPyAnyRebindOf`) inside a nested block of `stmts` be
+read where the block's fresh `let mut name'rbN` no longer reaches? Lean scopes that binding to the
+block, so a read past it sees the old value. That happens when the block is a loop body (the next pass
+reads `name` again), when another block of the same `try` refers to `name` (a handler, `else` or
+`finally` runs after the body), or when a later statement of the list refers to `name`. Lists nested
+deeper are checked the same way. A rebind whose every later read stays inside its own block is fine. -/
+partial def nestedRebindEscapes (stmts : Array Json) (name : String) : Bool := Id.run do
+  for i in [0:stmts.size] do
+    let s := stmts[i]!
+    let blocks := nestedStmtLists s
+    let readLater : Bool := (stmts.toList.drop (i + 1)).any (jsonReferencesName · name)
+    let isTry : Bool := s.getObjValAs? String "node_type" == .ok "Try"
+    for j in [0:blocks.size] do
+      let (isLoop, inner) := blocks[j]!
+      if inner.any (containsPyAnyRebind · name) then
+        let readInSibling : Bool := isTry && (List.range blocks.size).any fun k =>
+          k != j && (blocks[k]!).2.any (jsonReferencesName · name)
+        if isLoop || readLater || readInSibling then return true
+      if nestedRebindEscapes inner name then return true
+  return false
+
+/-- The `let mut p := p` shadow of a parameter the body reassigns. When a rebind of `p` to another
+type inside a block would be read past that block (`nestedRebindEscapes`), the shadow is a `PyAny`
+slot instead (`let mut p : PyAny := p`): every assignment to `p` then coerces into this one binding,
+so a read after an `if`, or on the next pass of a loop, sees the value Python sees. -/
+def mutatedParamShadow (argIdent : TSyntax `ident) (bodyElems : Array Json) :
+    PygenM (TSyntax `doElem) := do
+  if nestedRebindEscapes bodyElems argIdent.getId.toString then
+    if let some anyTy ← pyTypeSyntax? .any then
+      setPyAnySlot argIdent.getId true
+      return ← `(doElem| let mut $argIdent:ident : $anyTy := $argIdent)
+  `(doElem| let mut $argIdent:ident := $argIdent)
+
 /-- Emit a `let mut p := p` shadow for each parameter the body reassigns (a Lean binder is
 immutable, but Python freely mutates params — `i -= 1`, `n >>= 1`, `a.append(x)`). Registers each as
 a mutable var so later reassignments resolve against the shadow. Shared by the plain monadic emission
-(`functionValueSyntax`) and the contracted Track M/`Id _` emission, so both handle param mutation. -/
+(`functionValueSyntax`) and the contracted Track M/`Id _` emission, so both handle param mutation.
+`mutatedParamShadow` says when the shadow is a `PyAny` slot. -/
 def mutatedParamPrelude (argInfos : Array (TSyntax `ident × Option (TSyntax `term)))
     (bodyElems : Array Json) (optMutParams : Array (String × String) := #[]) :
     PygenM (Array (TSyntax `doElem)) := do
@@ -540,7 +608,7 @@ def mutatedParamPrelude (argInfos : Array (TSyntax `ident × Option (TSyntax `te
           paramPrelude := paramPrelude.push
             (← `(doElem| let mut $argIdent:ident : Option $clsId := some $argIdent))
       | none =>
-          paramPrelude := paramPrelude.push (← `(doElem| let mut $argIdent:ident := $argIdent))
+          paramPrelude := paramPrelude.push (← mutatedParamShadow argIdent bodyElems)
   return paramPrelude
 
 /-- Wrap a function body as `((do <prelude> <body>) : <monad> <codomain>)`, lambda-abstracting the
@@ -1151,7 +1219,7 @@ def memoizedRunCommand? (json : Json) (nameIdent : TSyntax `ident) (baseName : S
     if bodyElems.any (fun b => jsonMutatesName b argIdent.getId.toString) then
       addVar argIdent.getId
       setMutVar argIdent.getId
-      paramPrelude := paramPrelude.push (← `(doElem| let mut $argIdent:ident := $argIdent))
+      paramPrelude := paramPrelude.push (← mutatedParamShadow argIdent bodyElems)
   let bodyDoElems ← withMemoizeSelf (some (baseName, worker.getId)) (monadicFunctionBodySyntax bodyElems)
   -- Ascribe the inner do to `StateM … retTy` so mixed int/float returns coerce up (else the first
   -- `return` pins the block's type). `int(i<=n)` [ℤ] with `…/maxPts` [float] in a float DP.
