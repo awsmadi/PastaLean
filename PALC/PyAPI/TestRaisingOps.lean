@@ -222,3 +222,54 @@ private def boxedTuple : PyAny := PyAny.tuple [PyAny.int 1, PyAny.int 2]
   some "float modulo by zero"
 #guard msgOf (pyFloorDivE (PyAny.int 7) (PyAny.bool false) : Except PyException PyAny) ==
   some "integer division or modulo by zero"
+
+/-! ### `+`, `-` and `*` on boxed operands -/
+
+-- A pair CPython has no operator for raises `TypeError` with CPython's message.
+#guard kindOf (pyAddE (PyAny.int 1) (PyAny.str "y") : Except PyException PyAny) == some "TypeError"
+#guard msgOf (pyAddE (PyAny.str "a") (PyAny.int 1) : Except PyException PyAny) ==
+  some "can only concatenate str (not \"int\") to str"
+#guard msgOf (pyAddE (PyAny.int 2) (PyAny.str "b") : Except PyException PyAny) ==
+  some "unsupported operand type(s) for +: 'int' and 'str'"
+#guard msgOf (pyAddE (PyAny.list [.int 1]) (PyAny.str "a") : Except PyException PyAny) ==
+  some "can only concatenate list (not \"str\") to list"
+#guard msgOf (pyAddE (PyAny.tuple [.int 1]) (PyAny.list [.int 1]) : Except PyException PyAny) ==
+  some "can only concatenate tuple (not \"list\") to tuple"
+#guard msgOf (pyAddE PyAny.none (PyAny.int 1) : Except PyException PyAny) ==
+  some "unsupported operand type(s) for +: 'NoneType' and 'int'"
+#guard msgOf (pySubE (PyAny.int 7) (PyAny.str "x") : Except PyException PyAny) ==
+  some "unsupported operand type(s) for -: 'int' and 'str'"
+#guard msgOf (pySubE (PyAny.list [.int 1]) (PyAny.list [.int 1]) : Except PyException PyAny) ==
+  some "unsupported operand type(s) for -: 'list' and 'list'"
+#guard msgOf (pyMulE (PyAny.str "ab") (PyAny.str "cd") : Except PyException PyAny) ==
+  some "can't multiply sequence by non-int of type 'str'"
+#guard msgOf (pyMulE (PyAny.float 2) (PyAny.str "ab") : Except PyException PyAny) ==
+  some "can't multiply sequence by non-int of type 'float'"
+#guard msgOf (pyMulE (PyAny.dict []) (PyAny.int 2) : Except PyException PyAny) ==
+  some "unsupported operand type(s) for *: 'dict' and 'int'"
+
+-- A pair CPython accepts gives CPython's value, including the pairs the total forms leave at `none`.
+#guard okOf (pyAddE (PyAny.int 1) (PyAny.int 2) : Except PyException PyAny) == some (PyAny.int 3)
+#guard okOf (pyAddE (PyAny.str "x") (PyAny.str "y") : Except PyException PyAny) == some (PyAny.str "xy")
+#guard okOf (pyAddE (PyAny.bool true) (PyAny.int 1) : Except PyException PyAny) == some (PyAny.int 2)
+#guard okOf (pySubE (PyAny.int 7) (PyAny.float (1 / 2)) : Except PyException PyAny) ==
+  some (PyAny.float (13 / 2))
+#guard okOf (pySubE (PyAny.set [.int 1, .int 2]) (PyAny.set [.int 2]) : Except PyException PyAny) ==
+  some (PyAny.set [.int 1])
+#guard okOf (pyMulE (PyAny.list [.int 1, .int 2]) (PyAny.int 2) : Except PyException PyAny) ==
+  some (PyAny.list [.int 1, .int 2, .int 1, .int 2])
+#guard okOf (pyMulE (PyAny.int 2) (PyAny.tuple [.int 1]) : Except PyException PyAny) ==
+  some (PyAny.tuple [.int 1, .int 1])
+#guard okOf (pyMulE (PyAny.bool true) (PyAny.str "ab") : Except PyException PyAny) == some (PyAny.str "ab")
+#guard okOf (pyMulE (PyAny.str "ab") (PyAny.int (-1)) : Except PyException PyAny) == some (PyAny.str "")
+-- A class instance may define the operator method, so a pair with one keeps the total result.
+#guard okOf (pySubE (PyAny.obj "C" []) (PyAny.int 1) : Except PyException PyAny) == some PyAny.none
+
+-- A boxed operand beside a scalar boxes the scalar, as the total operators do.
+#guard okOf (pyAddE (PyAny.int 1) (2 : Int) : Except PyException PyAny) == some (PyAny.int 3)
+#guard kindOf (pyAddE "a" (PyAny.int 1) : Except PyException PyAny) == some "TypeError"
+
+-- Operands of a static type give the total operator's value.
+#guard okOf (pyAddE (2 : Int) (3 : Int) : Except PyException Int) == some 5
+#guard okOf (pyMulE "ab" (2 : Int) : Except PyException String) == some "abab"
+#guard okOf (pySubE (7 : Nat) (9 : Nat) : Except PyException Int) == some (-2)

@@ -548,6 +548,8 @@ def binOpApplyTerm (op : String) (leftCode rightCode : TSyntax `term) :
 
 /-- `a // b`, `a % b` and `a / b` on a node marked `_raising_op`: the raising form, which throws
 `ZeroDivisionError` through the surrounding exception monad where the total operator returns a default.
+`a + b`, `a - b` and `a * b` marked the same way throw `TypeError` for a boxed operand pair CPython
+rejects, and give the total operator's value for every other pair.
 A node that also carries `_dunder_class` is an operator on a user class, which has its own effect
 lowering, so it is left to `binOpApplyTerm`. -/
 def raisingBinOpTerm? (json : Json) (op : String) (leftCode rightCode : TSyntax `term) :
@@ -555,6 +557,9 @@ def raisingBinOpTerm? (json : Json) (op : String) (leftCode rightCode : TSyntax 
   unless isRaisingOpJson json do return none
   if (json.getObjValAs? String "_dunder_class").toOption.isSome then return none
   match op with
+  | "add" => return some (← `($(mkIdent ``PastaLean.pyAddE) $leftCode $rightCode))
+  | "sub" => return some (← `($(mkIdent ``PastaLean.pySubE) $leftCode $rightCode))
+  | "mul" => return some (← `($(mkIdent ``PastaLean.pyMulE) $leftCode $rightCode))
   | "floordiv" => return some (← `($(mkIdent ``PastaLean.pyFloorDivE) $leftCode $rightCode))
   | "mod" => return some (← `($(mkIdent ``PastaLean.pyModE) $leftCode $rightCode))
   | "div" =>
@@ -818,7 +823,7 @@ def binOpSyntax : (kind : SyntaxNodeKind) → Json →
           let l ← if lView then `($fromListIdent $leftCode) else pure leftCode
           let r ← if rView then `($fromListIdent $rightCode) else pure rightCode
           return ← binOpApplyTerm op l r
-    -- A division the driver marked as observable (`_raising_op`) is the raising form, an action that
+    -- An operator the driver marked as observable (`_raising_op`) is the raising form, an action that
     -- the consumer awaits; every other operator keeps the total term.
     if let some t ← raisingBinOpTerm? json op leftCode rightCode then return t
     binOpApplyTerm op leftCode rightCode
