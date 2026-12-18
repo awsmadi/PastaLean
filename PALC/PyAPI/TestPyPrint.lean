@@ -128,3 +128,31 @@ info: 9
 /-- info: "49382716054938271744.00" -/
 #guard_msgs in
 #eval pyFormatSpec (49382716054938271744.0 : Float) ".2f"
+
+/-! `repr` of a string escapes the ASCII control characters and DEL as CPython does: tab, newline and
+carriage return keep their short escapes, and every other code point below 0x20, and 0x7F, is written
+as backslash, `x` and two lowercase hex digits. The active quote and the backslash keep their short
+escapes. -/
+
+-- Escaped by CPython.
+#guard pyReprString (String.singleton (Char.ofNat 0x00)) == "'\\x00'"
+#guard pyReprString (String.singleton (Char.ofNat 0x07)) == "'\\x07'"
+#guard pyReprString (String.singleton (Char.ofNat 0x0B)) == "'\\x0b'"
+#guard pyReprString (String.singleton (Char.ofNat 0x1F)) == "'\\x1f'"
+#guard pyReprString (String.singleton (Char.ofNat 0x7F)) == "'\\x7f'"
+#guard pyReprString ("a" ++ String.singleton (Char.ofNat 0x1B) ++ "z") == "'a\\x1bz'"
+
+-- Short escapes and quote choice stay as they were.
+#guard pyReprString "\t" == "'\\t'"
+#guard pyReprString "\n" == "'\\n'"
+#guard pyReprString "\r" == "'\\r'"
+#guard pyReprString "'" == "\"'\""
+#guard pyReprString "\"" == "'\"'"
+#guard pyReprString "'\"" == "'\\'\"'"
+#guard pyReprString "\\" == "'\\\\'"
+
+-- Printable ASCII and a printable non-ASCII character are kept, and the quote choice with BEL inside.
+#guard pyReprString " ~" == "' ~'"
+#guard pyReprString (String.singleton (Char.ofNat 0xE9)) == "'" ++ String.singleton (Char.ofNat 0xE9) ++ "'"
+#guard pyReprString ("'" ++ String.singleton (Char.ofNat 0x07)) == "\"'\\x07\""
+#guard pyReprString ("\"" ++ String.singleton (Char.ofNat 0x07)) == "'\"\\x07'"
