@@ -172,6 +172,12 @@ instance [PySetObservedOrder α] : PyPopRestSeq (PySet α) where
   popRestAt s _ := pySetFromList ((PySetObservedOrder.observe s.toList).drop 1)
 instance [Inhabited α] [PySetObservedOrder α] : PyPopValSeq (PySet α) α where
   popValAt s _ := (PySetObservedOrder.observe s.toList).headD default
+/-- The raising `set.pop()`: an empty set raises `KeyError('pop from an empty set')`. -/
+instance [PySetObservedOrder α] : PyPopValSeqE (PySet α) α where
+  popValAtE s _ :=
+    match (PySetObservedOrder.observe s.toList).head? with
+    | some v => .ok v
+    | none => .error (PyException.Raise "KeyError" "'pop from an empty set'")
 
 /-- `sorted(s)` on a set returns a sorted list (reuse the list sort on `toList`). -/
 instance [Ord α] : PySort (PySet α) α where pySort s := pySort s.toList

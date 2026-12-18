@@ -60,6 +60,13 @@ instance [Inhabited ν] : PastaLean.PyPopOneVal (PyDefaultDict κ ν) κ ν wher
     match d.map.get? k with
     | some v => v
     | none => PastaLean.pyPanic "KeyError"
+/-- The raising form, for a pop the program can observe: a missing key raises `KeyError` whose message is
+the key's `repr`. -/
+instance [PastaLean.PyPrintable κ] : PastaLean.PyPopOneValE (PyDefaultDict κ ν) κ ν where
+  popOneValueE d k :=
+    match d.map.get? k with
+    | some v => .ok v
+    | none => .error (PastaLean.PyException.Raise "KeyError" (PastaLean.pyReprify k))
 
 /-- `d.popitem()` on a `defaultdict`/`Counter` removes the last key in insertion order; an empty dict
 raises `KeyError`. -/

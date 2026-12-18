@@ -259,6 +259,21 @@ def valueAndMutateMethod? (attr : String) (args : Array Json) :
 def arrayPopFns (valueFn restFn : Lean.Name) : Lean.Name × Lean.Name :=
   (Twin.runPrim valueFn, Twin.runPrim restFn)
 
+/-- The raising form of a `pop` runtime function, for a pop the driver marked `_raising_op`: the value
+reads `pyPopOneValueE` and `pyPopValueE` and the statement forms `pyPopOneRestE` and `pyPopRestE`, which
+throw `KeyError` or `IndexError` through the surrounding exception monad where the total form returns a
+default. The `Array` pair of an array-backed list (`arrayPopFns`) maps to the same names, which have
+`Array` instances. Any other function (`d.pop(key, default)`, `popleft`, `popitem`, a library object's own
+method) has no raising form and keeps its total one. -/
+def raisingPopFn? (fn : Lean.Name) : Option Lean.Name :=
+  if fn == ``PastaLean.pyPopOneValue then some ``PastaLean.pyPopOneValueE
+  else if fn == ``PastaLean.pyPopValue || fn == Twin.runPrim ``PastaLean.pyPopValue then
+    some ``PastaLean.pyPopValueE
+  else if fn == ``PastaLean.pyPopOneRest then some ``PastaLean.pyPopOneRestE
+  else if fn == ``PastaLean.pyPopRest || fn == Twin.runPrim ``PastaLean.pyPopRest then
+    some ``PastaLean.pyPopRestE
+  else none
+
 /-- The runtime pair for `recv.<attr>(args)` and how many leading args each side takes:
 `(value fn, rest fn, value argc, rest argc)`. An `array_ok` receiver in approx mode keeps the `Array`
 twin pair. Any other one-argument `pop` goes through `PyPopOne*`, which reads the receiver's type to
@@ -426,7 +441,13 @@ def mutatingCallRhsLowering? (value : Json) :
   | some ((valueFn, restFn), receiverIdent, valueArgs, restArgs) =>
       let valueIdent := mkIdent valueFn
       let restIdent := mkIdent restFn
-      let valueTerm ← `($valueIdent $receiverIdent $valueArgs*)
+      -- A pop the driver marked `_raising_op` reads its value through the raising form, awaited in
+      -- place: a missing key or an index out of range throws before the update, so the receiver is
+      -- left as it was, as in CPython.
+      let raisingFn? := if isRaisingOpJson value then raisingPopFn? valueFn else none
+      let valueTerm ← match raisingFn? with
+        | some raisingFn => `((← $(mkIdent raisingFn):term $receiverIdent $valueArgs*))
+        | none => `($valueIdent $receiverIdent $valueArgs*)
       let update ← `(doElem| $receiverIdent:ident := $restIdent $receiverIdent $restArgs*)
       return some (valueTerm, update)
 

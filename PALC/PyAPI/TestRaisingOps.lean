@@ -1,6 +1,7 @@
 import PastaLean.PyAPI.PyAny
 import PastaLean.PyAPI.Arrays
 import PastaLean.PyAPI.PyDict
+import PastaLean.PyAPI.Sets
 
 open PastaLean
 
@@ -91,6 +92,58 @@ private def boxedTuple : PyAny := PyAny.tuple [PyAny.int 1, PyAny.int 2]
   some "tuple index out of range"
 #guard msgOf (pyGetItemE boxedTuple (PyAny.str "k") : Except PyException PyAny) ==
   some "tuple indices must be integers or slices, not str"
+
+/-! ### `xs.pop(i)`, `xs.pop()`, `d.pop(k)`, `s.pop()` -/
+
+#guard okOf (pyPopOneValueE ([10, 20, 30] : List Int) (0 : Int) : Except PyException Int) == some 10
+#guard okOf (pyPopOneValueE ([10, 20, 30] : List Int) (-1 : Int) : Except PyException Int) == some 30
+#guard okOf (pyPopOneValueE ([10, 20, 30] : List Int) (-3 : Int) : Except PyException Int) == some 10
+#guard msgOf (pyPopOneValueE ([10, 20, 30] : List Int) (3 : Int) : Except PyException Int) ==
+  some "pop index out of range"
+#guard msgOf (pyPopOneValueE ([10, 20, 30] : List Int) (-4 : Int) : Except PyException Int) ==
+  some "pop index out of range"
+-- An empty list has its own message, whatever the index.
+#guard msgOf (pyPopOneValueE ([] : List Int) (0 : Int) : Except PyException Int) ==
+  some "pop from empty list"
+#guard okOf (pyPopValueE ([4, 5] : List Int) : Except PyException Int) == some 5
+#guard kindOf (pyPopValueE ([] : List Int) : Except PyException Int) == some "IndexError"
+#guard msgOf (pyPopValueE ([] : List Int) : Except PyException Int) == some "pop from empty list"
+#guard okOf (pyPopRestE ([4, 5] : List Int) : Except PyException (List Int)) == some [4]
+#guard okOf (pyPopOneRestE ([4, 5, 6] : List Int) (1 : Int) : Except PyException (List Int)) ==
+  some [4, 6]
+#guard kindOf (pyPopOneRestE ([4, 5, 6] : List Int) (3 : Int) : Except PyException (List Int)) ==
+  some "IndexError"
+
+-- An array-backed list pops as a `List` does.
+#guard okOf (pyPopValueE (#[4, 5] : Array Int) : Except PyException Int) == some 5
+#guard okOf (pyPopValueE (#[4, 5] : Array Int) (0 : Int) : Except PyException Int) == some 4
+#guard msgOf (pyPopValueE (#[4, 5] : Array Int) (2 : Int) : Except PyException Int) ==
+  some "pop index out of range"
+#guard msgOf (pyPopValueE (#[] : Array Int) : Except PyException Int) == some "pop from empty list"
+#guard okOf (pyPopRestE (#[4, 5] : Array Int) (0 : Int) : Except PyException (Array Int)) == some #[5]
+#guard kindOf (pyPopRestE (#[] : Array Int) : Except PyException (Array Int)) == some "IndexError"
+
+-- A missing key raises `KeyError` whose message is the key's `repr`, as for `d[k]`.
+#guard okOf (pyPopOneValueE scores "b" : Except PyException Int) == some 2
+#guard msgOf (pyPopOneValueE scores "zz" : Except PyException Int) == some "'zz'"
+#guard msgOf (pyPopOneValueE squares (4 : Int) : Except PyException String) == some "4"
+#guard okOf (pyPopOneValueE scoresDict "a" : Except PyException Int) == some 1
+#guard kindOf (pyPopOneValueE scoresDict "zz" : Except PyException Int) == some "KeyError"
+#guard msgOf (pyPopOneValueE scoresDict "zz" : Except PyException Int) == some "'zz'"
+
+private def keysAfterPop (r : Except PyException (PyDict String Int)) : Option (List String) :=
+  (okOf r).map (fun d => pyKeys d)
+
+#guard keysAfterPop (pyPopOneRestE scoresDict "a") == some ["b"]
+#guard keysAfterPop (pyPopOneRestE scoresDict "zz") == none
+
+-- An empty set raises `KeyError`.
+#guard okOf (pyPopValueE (pySetFromList [7] : PySet Int) : Except PyException Int) == some 7
+#guard msgOf (pyPopValueE (pySetFromList [] : PySet Int) : Except PyException Int) ==
+  some "'pop from an empty set'"
+
+-- The total forms keep their default for a pop the program cannot observe.
+#guard pyPopOneValue ([10] : List Int) (5 : Int) == 0
 
 /-! ### `next(iter(xs))` -/
 
