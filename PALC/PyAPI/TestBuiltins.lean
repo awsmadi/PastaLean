@@ -72,3 +72,12 @@ open PastaLean
 /-- info: ["a", "b"] -/
 #guard_msgs in
 #eval pyMap (fun s : String => s) (Std.HashMap.ofList [("b", 1), ("a", 2)] : Std.HashMap String Int) |>.mergeSort (fun a b => compare a b != Ordering.gt)
+
+-- A surrogate (U+D800 to U+DFFF) stops a compiled program, so `rfl` checks the logical value of `chr` there.
+example : pyChr 0xD800 = "" := rfl
+example : pyChr 0xDFFF = "" := rfl
+
+-- The code points next to the surrogate range, and the top of the code space, still round-trip.
+#guard pyOrd (pyChr 0xD7FF) == 0xD7FF
+#guard pyOrd (pyChr 0xE000) == 0xE000
+#guard pyOrd (pyChr 0x10FFFF) == 0x10FFFF
