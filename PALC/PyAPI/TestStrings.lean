@@ -123,6 +123,20 @@ open PastaLean
 #guard_msgs in
 #eval pyStringCenter "42" 5 "*"
 
+-- expandtabs: pad to the tab stop, drop tabs at size 0 or below, reset the column at \n and \r.
+#guard pyStringExpandtabs "a\tb" == "a" ++ String.ofList (List.replicate 7 ' ') ++ "b"
+#guard pyStringExpandtabs "ab\tc" 4 == "ab  c"
+#guard pyStringExpandtabs "a\tb" 0 == "ab"
+#guard pyStringExpandtabs "a\tb" (-3) == "ab"
+#guard pyStringExpandtabs "x\ny\tz" 4 == "x\ny   z"
+#guard pyStringExpandtabs "ab\r\tc" 4 == "ab\r" ++ String.ofList (List.replicate 4 ' ') ++ "c"
+-- isascii: True on the empty string, U+007F is in, U+0080 and beyond are out.
+#guard pyIsAscii "" == true
+#guard pyIsAscii "abc" == true
+#guard pyIsAscii (String.ofList ['a', Char.ofNat 233]) == false
+#guard pyIsAscii (String.ofList [Char.ofNat 0x7f]) == true
+#guard pyIsAscii (String.ofList [Char.ofNat 0x80]) == false
+
 -- `str.split()` (no separator) treats Unicode blanks (NBSP U+00A0) as whitespace, like CPython.
 #guard pyStringSplit (String.ofList ['a', Char.ofNat 0xa0, 'b', '\t', 'c']) == ["a", "b", "c"]
 
