@@ -5,14 +5,16 @@ import PastaLean.PyAPI.CommonProtocols.Iterable
 
 namespace PastaLean
 
-/-- Python's whitespace set for `str.split()`/`strip()` — ASCII space/tab/newline/CR plus vertical
-tab (`\v`), form feed (`\f`), and the common Unicode blanks NEL (U+0085) and NBSP (U+00A0), so a
-`str.split()` on `"a\xa0b"` (a non-breaking space) drops it as CPython does. -/
+/-- Python's whitespace set for `str.split()`/`strip()`/`isspace()`: CPython's 29 code points (ASCII
+blanks, U+001C-U+001F, NEL, NBSP, OGHAM SPACE MARK, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F and
+IDEOGRAPHIC SPACE). Zero-width and format characters (U+200B, U+FEFF, U+00AD) are not whitespace. -/
 private def isPyWhitespace (c : Char) : Bool :=
   c = ' ' || c = '\t' || c = '\n' || c = '\r'
     || c.val == 0x0b || c.val == 0x0c || c.val == 0x1c || c.val == 0x1d
     || c.val == 0x1e || c.val == 0x1f || c.val == 0x85 || c.val == 0xa0
-    || c.val == 0x2028 || c.val == 0x2029
+    || c.val == 0x1680 || (0x2000 ≤ c.val && c.val ≤ 0x200a)
+    || c.val == 0x2028 || c.val == 0x2029 || c.val == 0x202f || c.val == 0x205f
+    || c.val == 0x3000
 
 /-- Helper used by `strip` to remove matching characters from the left. -/
 private def stripLeftBy (p : Char → Bool) : List Char → List Char
@@ -137,30 +139,33 @@ def pyStringZfill (s : String) (width : Int) : String :=
     | '+' :: rest => "+" ++ zeros ++ String.ofList rest
     | _ => zeros ++ s
 
+/-- Default `chars` for no argument: strip whitespace. An explicit `" "` is a character set. -/
+def stripNoCharsSentinel : String := "\x00\x00PASTA_STRIP_WS\x00\x00"
+
 /--
 Concrete string implementation for Python `strip`.
 
 When `chars` is omitted, Python strips surrounding whitespace. When `chars` is given,
 Python treats it as a set of characters to trim from both ends.
 -/
-def pyStringStrip : String → (chars : String := " ") → String
+def pyStringStrip : String → (chars : String := stripNoCharsSentinel) → String
   | s, chars =>
-      if chars = " " then
+      if chars = stripNoCharsSentinel then
         stripBy isPyWhitespace s
       else
         let stripCharSet := chars.toList
         stripBy (fun c => stripCharSet.contains c) s
 
 /-- Python `lstrip`: drop leading whitespace, or leading characters from `chars`. -/
-def pyStringLstrip : String → (chars : String := " ") → String
+def pyStringLstrip : String → (chars : String := stripNoCharsSentinel) → String
   | s, chars =>
-      let p := if chars = " " then isPyWhitespace else (fun c => chars.toList.contains c)
+      let p := if chars = stripNoCharsSentinel then isPyWhitespace else (fun c => chars.toList.contains c)
       String.ofList (stripLeftBy p s.toList)
 
 /-- Python `rstrip`: drop trailing whitespace, or trailing characters from `chars`. -/
-def pyStringRstrip : String → (chars : String := " ") → String
+def pyStringRstrip : String → (chars : String := stripNoCharsSentinel) → String
   | s, chars =>
-      let p := if chars = " " then isPyWhitespace else (fun c => chars.toList.contains c)
+      let p := if chars = stripNoCharsSentinel then isPyWhitespace else (fun c => chars.toList.contains c)
       String.ofList (stripLeftBy p s.toList.reverse).reverse
 
 /-- Clamp a Python slice bound (negative counts from the end) into `[0, n]`. -/
@@ -317,7 +322,7 @@ def pyReplace : String → (old : String) → (new : String) → String :=
   pyStringReplace
 
 /-- Public runtime surface for Python `strip`. -/
-def pyStrip : String → (chars : String := " ") → String
+def pyStrip : String → (chars : String := stripNoCharsSentinel) → String
   | s, chars => pyStringStrip s chars
 
 def pyStringCount : String → (sub : String) → Int
